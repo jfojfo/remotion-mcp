@@ -1,0 +1,8 @@
+node_modules/
+dist/
+release/
+# Mac-only runtime data (cache, job state, logs). Never shared with Linux.
+.remotion-mcp/
+tests/fixtures/*/node_modules/
+tests/fixtures/*/out/
+tests/.tmp/

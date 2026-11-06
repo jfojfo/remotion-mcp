@@ -1,0 +1,2 @@
+DejaVuSans.ttf is from the DejaVu fonts project (https://dejavu-fonts.github.io/),
+distributed under the Bitstream Vera / DejaVu free license, which permits redistribution.

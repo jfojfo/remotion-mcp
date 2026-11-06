@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent for remotion-mcp installed in ~/work/tools/remotion-mcp (see README section 2).
+  Replace /Users/YOUR_USER before use; launchd does not expand "~".
+  The launcher reads config.json and token from its own directory and keeps runtime
+  data in .remotion-mcp/ there: keep that directory Mac-private, outside ~/work/project
+  and outside any shared or synced folder.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.remotion-mcp</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/YOUR_USER/work/tools/remotion-mcp/remotion-mcp</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>/Users/YOUR_USER/work/tools/remotion-mcp</string>
+
+	<!-- The launcher runs the first `node` on PATH (or REMOTION_MCP_NODE). Do not set
+	     REMOTION_MCP_TOKEN* here: environment variables override config.json and ./token. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- Graceful stop: running renders are terminated and marked interrupted. -->
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<!-- Keep Interactive: renders are user-requested work. Background (and the unset
+	     default) throttle CPU and I/O for the service and every npm/bundle/Chrome process
+	     it starts; measured on Apple Silicon, a cold composition query took ~60 s instead of ~5 s. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+
+	<key>StandardOutPath</key>
+	<string>/Users/YOUR_USER/work/tools/remotion-mcp/service.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/YOUR_USER/work/tools/remotion-mcp/service.log</string>
+</dict>
+</plist>
