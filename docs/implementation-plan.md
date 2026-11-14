@@ -103,7 +103,7 @@
 ## 6. 测试与证据入口
 
 - 自动化：npm run test:feature -- Fxx，或按实际改动选择多个 feature。测试文件位于 tests/features/，固定工程位于 tests/fixtures/。
-- 端到端：Linux 使用 npm run test:e2e:http；兼容模式脚本单独保留，不作为 HTTP 默认流程的验收替代。
+- 端到端：Linux 使用 npm run test:e2e（F21 HTTP，别名 test:e2e:http）；npm run test:e2e:download 用 F21 记录的产物做匿名 curl 下载复核（F26 实机部分）；兼容模式脚本为 npm run test:e2e:shared，单独保留，不作为 HTTP 默认流程的验收替代。
 - 文档操作：[F22 清单](../tests/acceptance/F22-documentation.md)。
 - 每次运行将命令、环境、实际结果、媒体摘要及失败边界写入 docs/verification/<run-id>/；需要真实平台的项目不由模拟环境代替。
 - 最新上线、真实 HTTP 全流程和历史失败的结果统一维护在 [验收摘要](verification/README.md)。运行报告可在核对后合并精简，不在本文叠加各版本的临时方案。

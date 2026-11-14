@@ -9,6 +9,9 @@ import {sha256File} from './fs-utils.js';
 import {takeSnapshot} from './snapshot.js';
 import type {Artifact} from './store.js';
 
+/** An empty download lock older than this is a crash leftover (pid not written yet). */
+const STALE_EMPTY_LOCK_MS = 30_000;
+
 /** Preserve a configured proxy prefix: https://host/prefix/mcp -> /prefix/projects. */
 export const transferUrl = (mcpUrl: string, route: string) => {
 	const base = new URL(mcpUrl);
@@ -47,9 +50,13 @@ export const pullArtifact = async ({artifact, destination, url, overwrite = fals
 	const partial = path.join(path.dirname(target), `.${path.basename(target)}.${artifact.artifactId}.partial`);
 	const lock = partial + '.lock';
 	try {
-		const pid = Number(await fsp.readFile(lock, 'utf8'));
-		if (Number.isSafeInteger(pid) && pid > 0) {
-			try { process.kill(pid, 0); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') await fsp.unlink(lock); }
+		const text = await fsp.readFile(lock, 'utf8');
+		const pid = Number(text.trim());
+		if (text.trim() && Number.isSafeInteger(pid) && pid > 0) {
+			try { process.kill(pid, 0); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') await fsp.unlink(lock).catch(() => undefined); }
+		} else if (Date.now() - (await fsp.stat(lock)).mtimeMs > STALE_EMPTY_LOCK_MS) {
+			// A crash between creating the lock and writing the pid leaves it empty forever.
+			await fsp.unlink(lock).catch(() => undefined);
 		}
 	} catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
 	const held = await fsp.open(lock, 'wx', 0o600);

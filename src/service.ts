@@ -18,7 +18,7 @@ import {
 	parseRelativePath,
 	type ProjectRef,
 } from './paths.js';
-import {processGroupMembers, processStartTime, terminateGroup, type ProcessRecord} from './process.js';
+import {execQuick, processGroupMembers, processStartTime, terminateGroup, type ProcessRecord} from './process.js';
 import {assertOutputTarget, publishArtifact} from './publish.js';
 import {Redactor, type PathRule} from './redact.js';
 import {bundle, instrumentBrowser, listCompositions, renderContact, renderStill, renderVideo, writePropsFile, type CompositionInfo} from './remotion.js';
@@ -38,8 +38,7 @@ import {
 	type JobStatus,
 	type JobType,
 } from './store.js';
-import {execQuick} from './process.js';
-import {probeToolchain, requireToolchain, which, type Toolchain} from './toolchain.js';
+import {probeToolchain, requireToolchain, which} from './toolchain.js';
 import {verifyMp4, verifyPng} from './verify.js';
 import {
 	opTmpDir,
@@ -68,6 +67,7 @@ type OperationRecord = {opId: string; projectId: string; operation: string; proc
 const MAX_INPUT_PROPS_BYTES = 1024 * 1024;
 const CANCEL_WAIT_MS = 10_000;
 const PROGRESS_PERSIST_MS = 1000;
+const SERVER_INFO_PROBE_TTL_MS = 5 * 60_000;
 
 const now = () => new Date().toISOString();
 const boundedText = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/, '');
@@ -353,17 +353,26 @@ export class Service {
 
 	// ---------------------------------------------------------------- helpers
 
+	private assertAcceptingWork() {
+		if (this.shuttingDown) throw new ToolError('INTERRUPTED', 'Service is stopping; retry after it restarts');
+	}
+
 	private parseProject(project: unknown): ProjectRef {
 		if (typeof project === 'string' && project.startsWith('upload:')) return this.uploads.resolve(project);
 		return parseProjectPath(project, {allowedRoots: this.config.allowedRoots, homeDir: this.config.homeDir});
 	}
 	async deleteUpload(project: string) {
 		const ref = this.uploads.resolve(project);
-		if (this.isProjectBusy(ref.projectId)) throw new ToolError('PROJECT_BUSY', 'Project has active operations');
-		const id = `delete_${Date.now()}`;
-		this.locks.set(ref.projectId, {kind: 'operation', id, operation: 'delete_upload'});
-		try { return await this.uploads.remove(project); }
-		finally { this.locks.delete(ref.projectId); }
+		if (this.isProjectBusy(ref.projectId)) throw new ToolError('PROJECT_BUSY', 'Project has active operations', this.busyDetails(ref.projectId));
+		const opId = `op_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+		this.locks.set(ref.projectId, {kind: 'operation', id: opId, operation: 'delete_upload'});
+		try {
+			return await this.uploads.remove(project);
+		} finally {
+			if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
+			// Jobs submitted while the lock was held must not wait for an unrelated event.
+			this.pump();
+		}
 	}
 
 	private jobLog(jobId: string): JobLog {
@@ -495,8 +504,34 @@ export class Service {
 
 	// ---------------------------------------------------------------- tools
 
+	/** Toolchain probes spawn node, npm and the global remotion CLI; cache them briefly. */
+	private toolchainProbe: {at: number; value: Promise<{tc: Awaited<ReturnType<typeof probeToolchain>>; globalCli: Record<string, unknown>}>} | null = null;
+	private probeServerToolchain() {
+		if (this.toolchainProbe && Date.now() - this.toolchainProbe.at < SERVER_INFO_PROBE_TTL_MS) return this.toolchainProbe.value;
+		const value = (async () => {
+			const tc = await probeToolchain(this.config);
+			const globalCliPath = which('remotion');
+			let globalCli: Record<string, unknown> = {status: 'missing', diagnosticOnly: true, usedForRendering: false};
+			if (globalCliPath) {
+				const res = await execQuick(globalCliPath, ['--help'], {timeoutMs: 15_000, env: tc.env, cwd: os.tmpdir()});
+				const m = /@remotion\/cli\s+(\S+)/.exec(res.stdout + res.stderr);
+				globalCli = {
+					status: m ? 'available' : 'failed',
+					version: m?.[1] ?? null,
+					diagnosticOnly: true,
+					usedForRendering: false,
+				};
+			}
+			return {tc, globalCli};
+		})();
+		const entry = {at: Date.now(), value};
+		this.toolchainProbe = entry;
+		value.catch(() => { if (this.toolchainProbe === entry) this.toolchainProbe = null; });
+		return value;
+	}
+
 	async serverInfo(): Promise<ServerInfo> {
-		const tc = await probeToolchain(this.config);
+		const {tc, globalCli} = await this.probeServerToolchain();
 		const storage = this.config.storage;
 		const writable = (dir: string) => {
 			const probe = path.join(dir, `.write-probe-${crypto.randomBytes(4).toString('hex')}`);
@@ -514,18 +549,6 @@ export class Service {
 			freeBytes = s.bavail * s.bsize;
 		} catch {
 			freeBytes = null;
-		}
-		const globalCliPath = which('remotion');
-		let globalCli: Record<string, unknown> = {status: 'missing', diagnosticOnly: true, usedForRendering: false};
-		if (globalCliPath) {
-			const res = await execQuick(globalCliPath, ['--help'], {timeoutMs: 15_000, env: tc.env, cwd: os.tmpdir()});
-			const m = /@remotion\/cli\s+(\S+)/.exec(res.stdout + res.stderr);
-			globalCli = {
-				status: m ? 'available' : 'failed',
-				version: m?.[1] ?? null,
-				diagnosticOnly: true,
-				usedForRendering: false,
-			};
 		}
 		const cpus = os.cpus();
 		return {
@@ -578,6 +601,7 @@ export class Service {
 		inputProps?: unknown;
 		output?: unknown;
 	} & Record<string, unknown>) {
+		this.assertAcceptingWork();
 		const ref = this.parseProject(args.project);
 		const entry = parseRelativePath(args.entry, 'entry');
 		await assertProjectOnDisk(ref, this.config.homeDir);
@@ -664,6 +688,18 @@ export class Service {
 	}
 
 	private startJob(job: JobRecord) {
+		let ref: ProjectRef;
+		try {
+			// Re-resolved at start: an uploaded revision's state may have vanished while queued.
+			ref = this.parseProject(job.project);
+		} catch (err) {
+			const payload = this.redactPayload(toErrorPayload(err), this.baseRedactor);
+			this.jobLog(job.jobId).append(`Error ${payload.code}: ${payload.message}`);
+			this.finishJob(job.jobId, 'failed', {error: payload, publishing: null});
+			if (this.locks.get(job.projectId)?.id === job.jobId) this.locks.delete(job.projectId);
+			setImmediate(() => this.pump());
+			return;
+		}
 		const abort = new AbortController();
 		let resolveDone!: () => void;
 		const state: RunState = {abort, committing: false, committed: false, done: new Promise((r) => (resolveDone = r)), reason: null};
@@ -672,7 +708,6 @@ export class Service {
 		this.timings.set(job.jobId, timing);
 		this.store.update(job.jobId, {status: 'running', startedAt: now(), phase: 'snapshot', progress: {phase: 'snapshot', ratio: 0}});
 		let log = this.jobLog(job.jobId);
-		const ref = this.parseProject(job.project);
 		const {ctx, redactor} = this.makeContext(job.jobId, abort.signal, ref, {
 			log: (line) => log.append(line),
 			tail: () => log.tail(40),
@@ -1001,7 +1036,7 @@ export class Service {
 		const state = this.running.get(jobId);
 		if (!state) return {jobId, accepted: false, status: job.status, reason: 'job is not running in this process'};
 		if (state.committing) {
-			return {jobId, accepted: false, status: job.status, reason: 'the artifact is already being committed to the shared directory'};
+			return {jobId, accepted: false, status: job.status, reason: 'the artifact is already being committed'};
 		}
 		this.store.update(jobId, {cancelRequested: true});
 		this.jobLog(jobId).append('Cancellation requested');
@@ -1013,6 +1048,7 @@ export class Service {
 
 	/** Short synchronous operation holding the project lock (list_compositions). */
 	async listCompositions(args: {project: unknown; entry: unknown; inputProps?: unknown; gl?: unknown}): Promise<{project: string; projectVersion: string; compositions: CompositionInfo[]}> {
+		this.assertAcceptingWork();
 		const ref = this.parseProject(args.project);
 		const entry = parseRelativePath(args.entry, 'entry');
 		const inputProps = this.validateInputProps(args.inputProps);

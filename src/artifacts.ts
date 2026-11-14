@@ -8,14 +8,14 @@ import {parseRelativePath, prepareOutputDir} from './paths.js';
 import type {Artifact, PublishRecord} from './store.js';
 import type {MediaMetadata} from './verify.js';
 
-type Record = {projectId: string; fileRel: string; artifact: Artifact; expired?: boolean};
+type ArtifactRecord = {projectId: string; fileRel: string; artifact: Artifact; expired?: boolean};
 const ID = /^job_[a-z0-9]+_[a-f0-9]+$/;
 const PROJECT = /^[A-Za-z0-9_-]+-[a-f0-9]{12}$/;
 export const encodeArtifactPath = (rel: string) => '/artifacts/' + rel.split('/').map(encodeURIComponent).join('/');
 
 /** Immutable, Mac-private deliverables. Project cache cleanup never touches this store. */
 export class ArtifactStore {
-	private records = new Map<string, Record>();
+	private records = new Map<string, ArtifactRecord>();
 	private active = new Map<string, number>();
 	private chain: Promise<unknown> = Promise.resolve();
 	constructor(private config: ResolvedConfig) {}
@@ -37,7 +37,7 @@ export class ArtifactStore {
 	}
 	load() {
 		for (const name of fs.readdirSync(this.config.storage.artifactStateDir)) {
-			const rec = readJsonFile<Record>(path.join(this.config.storage.artifactStateDir, name));
+			const rec = readJsonFile<ArtifactRecord>(path.join(this.config.storage.artifactStateDir, name));
 			if (rec?.artifact?.artifactId && ID.test(rec.artifact.artifactId) && PROJECT.test(rec.projectId) && name === `${rec.artifact.artifactId}.json` && rec.fileRel === `${rec.projectId}/${rec.artifact.artifactId}/${rec.artifact.output}`) this.records.set(rec.artifact.artifactId, rec);
 		}
 	}
@@ -77,7 +77,7 @@ export class ArtifactStore {
 				committed = true;
 				await fsp.unlink(partial);
 				await fsyncDir(dir);
-				const rec: Record = {projectId, fileRel, artifact};
+				const rec: ArtifactRecord = {projectId, fileRel, artifact};
 				writeJsonAtomic(this.manifest(jobId), rec);
 				await fsyncDir(this.config.storage.artifactStateDir);
 				this.records.set(jobId, rec);
@@ -94,34 +94,43 @@ export class ArtifactStore {
 			if (!(await fsp.lstat(target)).isFile()) return null;
 			const actual = await sha256File(target);
 			if (actual.sha256 !== pub.sha256 || actual.bytes !== pub.bytes) return null;
-			const rec: Record = {projectId, fileRel, artifact};
+			const rec: ArtifactRecord = {projectId, fileRel, artifact};
 			writeJsonAtomic(this.manifest(artifact.artifactId), rec);
 			this.records.set(artifact.artifactId, rec);
 			await fsp.unlink(target + '.partial').catch(() => undefined);
 			return artifact;
 		} catch { return null; }
 	}
+	/**
+	 * Not serialized: a commit may spend minutes copying and hashing a large video, and
+	 * downloads must not queue behind it. The lookup, limits and `active` reservation run
+	 * synchronously, so prune (which only deletes expired, inactive records) cannot race
+	 * with an open of a record that open() itself would accept.
+	 */
 	async open(downloadPath: string): Promise<{handle: FileHandle; artifact: Artifact; release: () => void}> {
-		return this.serial(async () => {
-			const rec = [...this.records.values()].find(r => r.artifact.downloadPath === downloadPath);
-			if (!rec) throw new ToolError('ARTIFACT_NOT_FOUND', 'Unknown artifact');
-			if (rec.expired || Date.parse(rec.artifact.expiresAt!) <= Date.now()) throw new ToolError('ARTIFACT_EXPIRED', 'Artifact retention period has ended');
-			if ([...this.active.values()].reduce((a, b) => a + b, 0) >= this.config.artifacts.maxConcurrentDownloads) throw new ToolError('DOWNLOAD_BUSY', 'Too many concurrent downloads; retry later');
-			let handle: FileHandle;
-			try {
-				handle = await fsp.open(await this.safeFile(rec.fileRel), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-				const st = await handle.stat();
-				if (!st.isFile() || st.size !== rec.artifact.bytes) { await handle.close(); throw new Error('size mismatch'); }
-			} catch { throw new ToolError('ARTIFACT_UNAVAILABLE', 'Stored artifact is missing or invalid'); }
-			const id = rec.artifact.artifactId!;
-			this.active.set(id, (this.active.get(id) ?? 0) + 1);
-			let released = false;
-			return {handle, artifact: rec.artifact, release: () => {
-				if (released) return;
-				released = true;
-				const count = this.active.get(id)! - 1;
-				if (count) this.active.set(id, count); else this.active.delete(id);
-			}};
-		});
+		const rec = [...this.records.values()].find(r => r.artifact.downloadPath === downloadPath);
+		if (!rec) throw new ToolError('ARTIFACT_NOT_FOUND', 'Unknown artifact');
+		if (rec.expired || Date.parse(rec.artifact.expiresAt!) <= Date.now()) throw new ToolError('ARTIFACT_EXPIRED', 'Artifact retention period has ended');
+		if ([...this.active.values()].reduce((a, b) => a + b, 0) >= this.config.artifacts.maxConcurrentDownloads) throw new ToolError('DOWNLOAD_BUSY', 'Too many concurrent downloads; retry later');
+		const id = rec.artifact.artifactId!;
+		this.active.set(id, (this.active.get(id) ?? 0) + 1);
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
+			const count = this.active.get(id)! - 1;
+			if (count) this.active.set(id, count); else this.active.delete(id);
+		};
+		let handle: FileHandle | undefined;
+		try {
+			handle = await fsp.open(await this.safeFile(rec.fileRel), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+			const st = await handle.stat();
+			if (!st.isFile() || st.size !== rec.artifact.bytes) throw new Error('size mismatch');
+		} catch {
+			await handle?.close().catch(() => undefined);
+			release();
+			throw new ToolError('ARTIFACT_UNAVAILABLE', 'Stored artifact is missing or invalid');
+		}
+		return {handle, artifact: rec.artifact, release};
 	}
 }

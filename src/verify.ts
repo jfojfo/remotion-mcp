@@ -100,7 +100,7 @@ export const verifyMp4 = async ({
 		timeoutMs: config.timeouts.verifyMs,
 	});
 	if (probe.exitCode !== 0) {
-		throw new ToolError('VERIFY_FAILED', 'ffprobe could not read the rendered MP4', {log: probe.stderr.slice(-20).map(ctx.redact)});
+		throw new ToolError('VERIFY_FAILED', 'ffprobe could not read the rendered video', {log: probe.stderr.slice(-20).map(ctx.redact)});
 	}
 	let parsed: {streams?: ProbeStream[]; format?: {format_name?: string; duration?: string; tags?: {major_brand?: string}}};
 	try {
@@ -145,7 +145,7 @@ export const verifyMp4 = async ({
 		timeoutMs: config.timeouts.verifyMs,
 	});
 	if (decode.exitCode !== 0 || decode.stderr.length > 0) {
-		throw new ToolError('VERIFY_FAILED', 'Full decode of the rendered MP4 reported errors', {
+		throw new ToolError('VERIFY_FAILED', 'Full decode of the rendered video reported errors', {
 			exitCode: decode.exitCode,
 			log: decode.stderr.slice(-20).map(ctx.redact),
 		});

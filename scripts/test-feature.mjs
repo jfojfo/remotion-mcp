@@ -51,7 +51,7 @@ try {
 }
 const notAutomated = selected.filter((id) => !testFiles.has(id));
 for (const id of notAutomated) {
-	const hint = id === 'F21' ? 'run `npm run test:e2e:http` on the Linux agent against the Mac service' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
+	const hint = id === 'F21' ? 'run `npm run test:e2e` on the Linux agent against the Mac service' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
 	console.warn(`${id} has no feature test (${hint}); it is recorded as not_run.`);
 }
 const runIds = selected.filter((id) => testFiles.has(id));

@@ -79,6 +79,25 @@ describe('F26 public file upload/download, authenticated deletion and MCP routes
 		await pullArtifact({artifact, destination, url, token: TEST_TOKEN});
 		expect(sha256(destination)).toBe(artifact.sha256); expect(fileHeaders.length).toBeGreaterThanOrEqual(2); expect(fileHeaders.every(h => h === undefined)).toBe(true);
 	});
+	it('removes an old empty download lock left by a crash, but respects a fresh one', async () => {
+		const destination = path.join(sb.root, 'locked.png');
+		const lock = path.join(sb.root, `.locked.png.${artifact.artifactId}.partial.lock`);
+		fs.writeFileSync(lock, '');
+		await expect(pullArtifact({artifact, destination, url})).rejects.toMatchObject({code: 'EEXIST'});
+		const old = new Date(Date.now() - 60_000); fs.utimesSync(lock, old, old);
+		await pullArtifact({artifact, destination, url});
+		expect(sha256(destination)).toBe(artifact.sha256); expect(fs.existsSync(lock)).toBe(false);
+	});
+	it('fails a queued job whose uploaded revision vanished, and releases the project lock', async () => {
+		const directory = path.join(sb.root, 'vanish-source'); copyFixture('basic', directory);
+		const uploaded = await uploadProject({directory, name: 'vanish', url});
+		const submitted = await service.submit('prepare', {project: uploaded.project, entry: 'src/index.ts'});
+		fs.unlinkSync(path.join(config.storage.uploadedProjectsDir, `${uploaded.projectId}.${uploaded.projectVersion}.json`));
+		for (let i = 0; i < 100 && service.store.get(submitted.jobId)!.status === 'queued'; i++) await new Promise(r => setTimeout(r, 10));
+		const job = service.store.get(submitted.jobId)!;
+		expect(job.status).toBe('failed'); expect(job.error?.code).toBe('PROJECT_NOT_FOUND');
+		expect((service as unknown as {locks: Map<string, unknown>}).locks.has(uploaded.projectId)).toBe(false);
+	});
 	it('executes the download example discovered through MCP, with no credential on the HTTP request', async () => {
 		const client = await connect(url);
 		try {

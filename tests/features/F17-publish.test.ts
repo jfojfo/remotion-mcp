@@ -43,6 +43,7 @@ describe('F17 safe delivery to the shared directory', () => {
 		done = true;
 		await watcher;
 		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		expect(job.artifact.kind).toBe('shared');
 		expect([...sizes]).toEqual([job.artifact.bytes]);
 		expect(sha256(target)).toBe(job.artifact.sha256);
 		expect(fs.statSync(target).size).toBe(job.artifact.bytes);

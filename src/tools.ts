@@ -28,7 +28,7 @@ const inputProps = z
 	.optional()
 	.describe('JSON-serializable input props passed to the composition.');
 const compositionId = z.string().min(1).describe('Composition ID as returned by list_compositions.');
-const jobId = z.string().min(1).describe('Job ID returned by prepare_project, render_still or submit_render.');
+const jobId = z.string().min(1).describe('Job ID returned by prepare_project, render_still, render_contact_sheet or submit_render.');
 
 const errorShape = z.object({code: z.string(), message: z.string(), details: z.record(z.string(), z.unknown())});
 const progressShape = z

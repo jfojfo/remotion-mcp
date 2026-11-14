@@ -7,8 +7,7 @@ import {ToolError, type ErrorCode} from './errors.js';
 import {runManaged} from './process.js';
 import type {Toolchain} from './toolchain.js';
 import {remotionCliScript} from './workspace.js';
-import type {RenderOptions} from './render-options.js';
-import type {ContactOptions} from './render-options.js';
+import type {ContactOptions, RenderOptions} from './render-options.js';
 
 const HELPERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'helpers');
 

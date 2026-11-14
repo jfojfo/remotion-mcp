@@ -7,7 +7,7 @@
  *   # ssh -N -L 127.0.0.1:9005:127.0.0.1:9005 YOUR_USER@<mac-host>
  *   REMOTION_MCP_URL=http://127.0.0.1:9005/mcp \
  *   REMOTION_MCP_TOKEN=<token> \
- *   npm run test:e2e
+ *   npm run test:e2e:shared
  *
  * Optional: F21_LOCAL_ROOT (default ~/work/project, the shared root as seen on Linux),
  * F21_PROJECT_ROOT (default ~/work/project, the same root as named in MCP calls),
@@ -408,7 +408,7 @@ const result = {
 	status,
 	reasons: failed ? ['a step failed'] : blockers,
 	environment: {required: 'Linux + Mac + 实际共享目录', actual: `linux agent ${linux.platform}-${linux.arch} → service ${server?.platform?.os ?? 'unreachable'}-${server?.platform?.arch ?? '?'}`},
-	command: 'npm run test:e2e',
+	command: 'npm run test:e2e:shared',
 	expected: '实际完成跨主机制作和清理',
 	actual: `${steps.filter((s) => s.status === 'passed').length}/${steps.length} steps passed`,
 	checks: steps,
@@ -420,7 +420,7 @@ fs.writeFileSync(
 	path.join(runDir, 'commands-and-results.md'),
 	redact(`# F21 Linux → Mac run ${runId}
 
-- Command: \`REMOTION_MCP_URL=… REMOTION_MCP_TOKEN=… npm run test:e2e\`
+- Command: \`REMOTION_MCP_URL=… REMOTION_MCP_TOKEN=… npm run test:e2e:shared\`
 - Linux agent: ${linux.platform}-${linux.arch} ${linux.osRelease}, Node ${linux.node}, global remotion ${linux.globalRemotion}
 - Shared directory on Linux: ${linux.sharedFs ?? 'unknown'}
 - Mac service: ${server ? `${server.platform.os} ${server.platform.release} ${server.platform.arch} (${server.platform.cpuModel})` : 'not reached'}

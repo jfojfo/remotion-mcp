@@ -2,7 +2,7 @@
 // Runs inside a prepared Mac workspace (cwd) with the configured Node binary.
 // Uses the project-local @remotion/renderer that ships with the project's @remotion/cli,
 // because the CLI `compositions` command only prints a human-readable table.
-// Input: JSON on stdin {serveUrl, inputProps, browserExecutable, timeoutInMilliseconds}.
+// Input: JSON on stdin {serveUrl, inputProps, browserExecutable, gl, timeoutInMilliseconds}.
 // Output: one line "__REMOTION_MCP_RESULT__ <json>" on stdout.
 const {createRequire} = require('node:module');
 const path = require('node:path');

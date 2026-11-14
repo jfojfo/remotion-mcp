@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-/** Run on Linux with artifact metadata; deliberately never reads MCP credentials. */
+/**
+ * Run on Linux: npm run test:e2e:download. Deliberately never reads MCP credentials.
+ * REMOTION_DOWNLOAD_BASE=http://<host>:<port> (service origin, no /mcp)
+ * F26_ARTIFACT_RECORD=docs/verification/<F21 run>/feature-results.json (from npm run test:e2e)
+ * Needs curl and ffmpeg on Linux. Optional F26_RUN_DIR for the result record.
+ */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

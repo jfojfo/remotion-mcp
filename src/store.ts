@@ -137,11 +137,6 @@ export class JobStore {
 		if (persist) writeJsonAtomic(this.file(jobId), next);
 		return next;
 	}
-
-	flush(jobId: string) {
-		const rec = this.jobs.get(jobId);
-		if (rec) writeJsonAtomic(this.file(jobId), rec);
-	}
 }
 
 export type ProjectRecord = {

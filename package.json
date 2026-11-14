@@ -17,10 +17,12 @@
     "dev": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:feature": "node scripts/test-feature.mjs",
-    "test:e2e": "node tests/e2e/F21-linux-mac.mjs",
+    "test:e2e": "node tests/e2e/F21-http-transfer.mjs",
+    "test:e2e:http": "node tests/e2e/F21-http-transfer.mjs",
+    "test:e2e:shared": "node tests/e2e/F21-linux-mac.mjs",
+    "test:e2e:download": "node tests/e2e/F26-public-download.mjs",
     "package": "node scripts/package.mjs",
-    "client": "node dist/client.js",
-    "test:e2e:http": "node tests/e2e/F21-http-transfer.mjs"
+    "client": "node dist/client.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

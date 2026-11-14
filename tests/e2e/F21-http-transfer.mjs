@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Run on Linux from a private checkout: npm run test:e2e:http. No shared project/output paths. */
+/** Run on Linux from a private checkout: npm run test:e2e (alias test:e2e:http). No shared project/output paths. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,8 +18,9 @@ const runDir = path.join(repo, 'docs/verification', runId);
 const local = fs.mkdtempSync(path.join(os.tmpdir(), 'remotion-http-e2e-'));
 const url = process.env.REMOTION_MCP_URL;
 const tokenFile = process.env.REMOTION_MCP_TOKEN_FILE;
-if (!url || !tokenFile) throw new Error('REMOTION_MCP_URL and REMOTION_MCP_TOKEN_FILE required');
-const token = fs.readFileSync(tokenFile, 'utf8').trim();
+if (!url || (!process.env.REMOTION_MCP_TOKEN && !tokenFile)) throw new Error('REMOTION_MCP_URL and REMOTION_MCP_TOKEN (or REMOTION_MCP_TOKEN_FILE) required');
+const expandHome = p => p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
+const token = process.env.REMOTION_MCP_TOKEN ?? fs.readFileSync(expandHome(tokenFile), 'utf8').trim();
 const headers = {Authorization: `Bearer ${token}`};
 const steps = [], artifacts = [];
 let uploaded, info;
@@ -44,7 +45,7 @@ const wait = async id => {
 		assert(Date.now() < deadline, 'job timeout');
 	}
 };
-const cli = args => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'dist/client.js'), ...args], {encoding: 'utf8', env: {...process.env, REMOTION_MCP_URL: url, REMOTION_MCP_TOKEN_FILE: tokenFile}, maxBuffer: 1024 * 1024}));
+const cli = args => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'dist/client.js'), ...args], {encoding: 'utf8', env: {...process.env, REMOTION_MCP_URL: url, REMOTION_MCP_TOKEN: token}, maxBuffer: 1024 * 1024}));
 const render = async (tool, args, filename) => {
 	const submitted = await call(tool, {project: uploaded.project, entry: 'src/index.ts', compositionId: 'Basic', ...args});
 	const job = await wait(submitted.jobId);

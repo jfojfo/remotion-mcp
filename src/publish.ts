@@ -12,15 +12,6 @@ export const partialNameFor = (outputRel: string, jobId: string) => {
 	return `${dir}/.${path.posix.basename(outputRel)}.${jobId}.partial`;
 };
 
-export const outputExists = async (projectAbs: string, outputRel: string) => {
-	try {
-		await fsp.lstat(path.join(projectAbs, outputRel));
-		return true;
-	} catch {
-		return false;
-	}
-};
-
 export const assertOutputTarget = async (projectAbs: string, outputRel: string, overwrite = false) => {
 	try {
 		const st = await fsp.lstat(path.join(projectAbs, outputRel));
@@ -98,6 +89,7 @@ export const publishArtifact = async ({
 	const partialRel = partialNameFor(outputRel, jobId);
 	const partialAbs = path.join(projectAbs, partialRel);
 	recordPublishing({
+		kind: 'shared',
 		overwrite,
 		output: outputRel,
 		partial: partialRel,
@@ -139,6 +131,7 @@ export const publishArtifact = async ({
 		await fsyncDir(dirAbs);
 		ctx.progress('publish', {step: 'commit', ratio: 1});
 		return {
+			kind: 'shared',
 			path: formatProjectPath(project, outputRel),
 			output: outputRel,
 			bytes: source.bytes,

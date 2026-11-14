@@ -15,6 +15,7 @@ const main = async () => {
 		console.log('remotion-mcp-client upload <directory> --name=<project-name>\nremotion-mcp-client pull <jobId> --output=<local-file> [--overwrite]\nremotion-mcp-client delete-project <upload:handle>\nEnvironment: REMOTION_MCP_URL. Upload needs no credentials; pull (MCP status query) and delete-project use REMOTION_MCP_TOKEN or REMOTION_MCP_TOKEN_FILE (default ~/.config/remotion-mcp/token)');
 		return;
 	}
+	if (!['upload', 'pull', 'delete-project'].includes(command)) throw new Error(`Unknown command: ${command} (see --help)`);
 	const flags = new Map(args.filter(a => a.startsWith('--')).map(a => { const [k, ...v] = a.slice(2).split('='); return [k, v.length ? v.join('=') : true] as const; }));
 	const value = args.find(a => !a.startsWith('--'));
 	if (!value) throw new Error('A project directory, job ID, or uploaded project handle is required');
@@ -46,12 +47,11 @@ const main = async () => {
 			if (!response.ok) throw new Error(`Delete failed (${response.status}): ${await response.text()}`);
 			console.log(JSON.stringify(await response.json(), null, 2)); return;
 		}
-		if (command !== 'pull') throw new Error('Unknown command');
 		const output = flags.get('output');
 		if (typeof output !== 'string') throw new Error('Specify --output=<local-file>');
 		const job = await call('get_render_job', {jobId: value});
 		if (job.status !== 'succeeded') throw new Error(`Job is ${job.status}; no completed artifact is available`);
-		console.log(JSON.stringify(await pullArtifact({artifact: job.artifact as Artifact, destination: output, url, token, overwrite: flags.has('overwrite')}), null, 2));
+		console.log(JSON.stringify(await pullArtifact({artifact: job.artifact as Artifact, destination: output, url, overwrite: flags.has('overwrite')}), null, 2));
 	} finally { await client?.close(); }
 };
 main().catch(err => { console.error((err as Error).message); process.exitCode = 1; });

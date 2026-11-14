@@ -55,6 +55,6 @@ HTTP 地址由客户端连接的 MCP 地址去除末尾 `/mcp` 后拼接，保�
 
 现行兼容输入仍接受允许根内的 `~/...` 路径。服务默认 `defaultDelivery:download`，仅 shared 交付模式写回共享工程 out/ 并接受 `overwrite`。可在请求中指定 `delivery:shared`，也可为旧流程显式配置 `defaultDelivery:shared`；上传句柄禁止 shared，此配置下上传工程须指定 `delivery:download`。没有自动回退。只使用上传模式时可配置 `allowedRoots: []`。
 
-旧任务保留其原始 artifact 记录，调用方按 `kind` 和 `downloadPath` 区分，不能将旧共享路径当作下载路径。共享兼容模式的失败结论保留在验收摘要中。
+旧任务保留其原始 artifact 记录，调用方按 `kind` 和 `downloadPath` 区分，不能将旧共享路径当作下载路径。新的共享交付产物带 `kind: "shared"`；0.3.3 及更早的共享产物没有 `kind` 字段，按无 downloadPath 处理。共享兼容模式的失败结论保留在验收摘要中。
 
 服务运行可信工程代码；依赖安装和工程配置可能执行代码，工作副本不是不可信代码的沙箱。当前支持 npm、PNG、H.264 MP4、ProRes MOV；没有分布式渲染或远程 Studio。GPU 报告区分实际浏览器 GL 与视频编码器证据，帧 ETA 只估计余下帧计算，不表示完整交付倒计时。

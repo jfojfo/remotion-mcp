@@ -31,7 +31,7 @@ A12 可用 `rg -n "/Users/[a-z]" README.md docs/*.json docs/launchd` 辅助检�
 | B2 | §4 在安装目录创建 `token`、`config.json`（监听 `127.0.0.1:9005`） | 文件权限 600 | |
 | B3 | §5.2 用 launchd 启动，在 Mac 检查健康状态 | `curl http://127.0.0.1:9005/healthz` 返回 `{"ok":true}`；`.remotion-mcp/` 只出现在安装目录 | |
 | B4 | §6 Linux 从私有目录上传工程，按 §4.3 建立 SSH 隧道或使用已有安全入口，并配置 MCP Client | 隧道客户端地址 `http://127.0.0.1:9005/mcp`；工具列表含 9 个工具；MCP 错误令牌返回 401；上传无令牌也可完成，返回固定版本句柄 | |
-| B5 | Linux 运行 `npm run test:e2e:http`（F21 HTTP） | F21 `passed`；`get_server_info` 报告 `darwin` 与实际 CPU 架构 | |
+| B5 | Linux 运行 `npm run test:e2e`（F21 HTTP），再用其记录运行 `npm run test:e2e:download`（F26 匿名下载） | F21、F26 均 `passed`；`get_server_info` 报告 `darwin` 与实际 CPU 架构 | |
 | B6 | §9 调用 `cleanup_project` 后重新 `prepare_project` 并渲染 | `cleaned` → 再次成功；历史 downloadPath 仍可下载且摘要不变 | |
 | B7 | §5.2 `launchctl bootout` 停止，再 `bootstrap` | 旧任务可查询；停止前运行中的任务为 `interrupted` | |
 | B8 | 制造一次错误（如删除锁文件后 `prepare_project`），按 §8 定位 | 按表格能找到原因与处理方式 | |

@@ -32,15 +32,6 @@ export const realpathOrResolve = (p: string): string => {
 	}
 };
 
-export const pathExists = async (p: string): Promise<boolean> => {
-	try {
-		await fsp.lstat(p);
-		return true;
-	} catch {
-		return false;
-	}
-};
-
 /** Write JSON through a temp file + fsync + rename so readers never see half a record. */
 export const writeJsonAtomic = (file: string, value: unknown) => {
 	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;

@@ -59,6 +59,30 @@ describe('F25 immutable artifact lifecycle and crash windows', () => {
 		const files = fs.readdirSync(config.storage.artifactsDir, {recursive: true}).map(String);
 		expect(files.some(f => f.endsWith('.partial') || f.endsWith('.png'))).toBe(false);
 	});
+	it('serves downloads while another commit is still copying and hashing', async () => {
+		const {store, args, sb} = setup();
+		const artifact = await store.commit(args);
+		const big = path.join(sb.root, 'big'); fs.writeFileSync(big, crypto.randomBytes(32 * 1024 ** 2));
+		let committed = false;
+		const pending = store.commit({...args, jobId: 'job_big_abcdef', source: big}).then(a => { committed = true; return a; });
+		const lease = await store.open(artifact.downloadPath!);
+		expect(committed).toBe(false);
+		expect(await lease.handle.readFile('utf8')).toBe('verified bytes'); await lease.handle.close(); lease.release();
+		expect((await pending).bytes).toBe(32 * 1024 ** 2);
+	});
+	it('a failed open releases its download slot', async () => {
+		const {store, args, config} = setup({maxConcurrentDownloads: 1});
+		const artifact = await store.commit(args);
+		fs.unlinkSync(path.join(config.storage.artifactsDir, args.projectId, args.jobId, args.output));
+		await expect(store.open(artifact.downloadPath!)).rejects.toMatchObject({code: 'ARTIFACT_UNAVAILABLE'});
+		await expect(store.open(artifact.downloadPath!)).rejects.toMatchObject({code: 'ARTIFACT_UNAVAILABLE'});
+	});
+	it('a stopping service rejects new compositions queries and jobs', async () => {
+		const {config} = setup();
+		const service = new Service(config); await service.start(); await service.stop();
+		await expect(service.listCompositions({project: 'upload:demo-0123456789ab/' + 'a'.repeat(64), entry: 'src/index.ts'})).rejects.toMatchObject({code: 'INTERRUPTED'});
+		await expect(service.submit('prepare', {project: 'upload:demo-0123456789ab/' + 'a'.repeat(64), entry: 'src/index.ts'})).rejects.toMatchObject({code: 'INTERRUPTED'});
+	});
 	it('releases a large HTTP download after disconnect and resumes verified bytes without buffering the file', async () => {
 		const {config, args, source, sb} = setup({maxConcurrentDownloads: 1});
 		const png = new PNG({width: 2048, height: 2048}); crypto.randomFillSync(png.data);

@@ -248,7 +248,7 @@ node dist/client.js upload ~/videos/demo --name=demo
 {"name":"get_render_job","arguments":{"jobId":"job_…","waitMs":20000}}
 ```
 
-任务 succeeded 表示服务端产物已验证并持久化，可下载；`artifact.kind` 为 download，返回 downloadPath、artifactId、filename、bytes、sha256、media 和 expiresAt。`artifact.path` 在新模式中是 HTTP 路径；旧任务仍保留原共享路径，请按 kind/downloadPath 区分。实际服务器文件位于 `<安装目录>/artifacts/<project-id>/<job-id>/<output>`，例如 out/final.mp4 是产物内部的逻辑路径，不写入上传工程。
+任务 succeeded 表示服务端产物已验证并持久化，可下载；`artifact.kind` 为 download，返回 downloadPath、artifactId、filename、bytes、sha256、media 和 expiresAt。`artifact.path` 在新模式中是 HTTP 路径；显式 `delivery:"shared"` 的任务 `kind` 为 shared，`path` 是共享目录路径；更早的旧任务可能没有 `kind`。请按 kind/downloadPath 区分，没有 downloadPath 的产物不能下载。实际服务器文件位于 `<安装目录>/artifacts/<project-id>/<job-id>/<output>`，例如 out/final.mp4 是产物内部的逻辑路径，不写入上传工程。
 
 ```bash
 node dist/client.js pull job_… --output=~/videos/demo/final.mp4
@@ -373,8 +373,9 @@ curl --fail --location \
 ```bash
 node scripts/seed-test-browser.mjs        # 一次性：为测试准备共用托管浏览器
 npm run test:feature -- F04               # 单个 feature；也可 F10-F14、F04,F06，或不带参数跑全部自动化 feature
-REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e:http # F21：Linux 私有目录中的上传/下载流程（另需 REMOTION_MCP_URL）
-REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e   # 旧共享目录流程，保留 virtiofs 失败复现
+REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e        # F21：Linux 私有目录中的上传/下载流程（另需 REMOTION_MCP_URL；也可用 REMOTION_MCP_TOKEN；test:e2e:http 为同一脚本）
+REMOTION_DOWNLOAD_BASE=http://<host>:9005 F26_ARTIFACT_RECORD=docs/verification/<F21 运行目录>/feature-results.json npm run test:e2e:download  # F26：用 curl 匿名下载上一步产物，不读取令牌；需要 curl 和 ffmpeg
+REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e:shared # 旧共享目录流程，保留 virtiofs 失败复现
 ```
 
 浏览器准备脚本默认联网下载。若下载因网络中断而失败，可在可用网络取得完整的 Chrome Headless Shell ZIP，传到 Mac 后导入（必须匹配 Mac 的 CPU 架构；文件名应含实际浏览器版本号）：

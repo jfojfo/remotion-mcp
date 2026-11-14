@@ -330,7 +330,7 @@ export const loadConfig = ({
 		if (isWithin(realRuntime, realRoot) || isWithin(storage.runtimeDir, absRoot) || isWithin(realpathOrResolve(storage.artifactsDir), realRoot)) {
 			errors.push({
 				field: 'workingDirectory',
-				message: `runtime data directory ${RUNTIME_DIR_NAME}/ would be inside the shared project root ${root}; start the service from a Mac-private directory`,
+				message: `runtime data directory ${RUNTIME_DIR_NAME}/ or artifacts/ would be inside the shared project root ${root}; start the service from a Mac-private directory`,
 			});
 		}
 	}
