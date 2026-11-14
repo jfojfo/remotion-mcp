@@ -24,6 +24,7 @@ const main = async () => {
 	const comps = await renderer.getCompositions(params.serveUrl, {
 		inputProps: params.inputProps,
 		browserExecutable: params.browserExecutable,
+		chromiumOptions: {gl: params.gl ?? null},
 		timeoutInMilliseconds: params.timeoutInMilliseconds,
 		logLevel: 'info',
 	});

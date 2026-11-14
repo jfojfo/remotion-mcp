@@ -1,11 +1,12 @@
 {
   "name": "remotion-mcp",
-  "version": "0.1.0",
+  "version": "0.3.3",
   "private": true,
   "description": "Remote Remotion MCP server running on macOS for Linux agents",
   "type": "module",
   "bin": {
-    "remotion-mcp": "dist/index.js"
+    "remotion-mcp": "dist/index.js",
+    "remotion-mcp-client": "dist/client.js"
   },
   "engines": {
     "node": ">=22"
@@ -17,11 +18,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:feature": "node scripts/test-feature.mjs",
     "test:e2e": "node tests/e2e/F21-linux-mac.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "client": "node dist/client.js",
+    "test:e2e:http": "node tests/e2e/F21-http-transfer.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "pngjs": "^7.0.0",
+    "tar": "7.5.23",
     "zod": "^4.6.7"
   },
   "devDependencies": {

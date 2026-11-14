@@ -41,6 +41,9 @@ export type ServerConfig = {
 	timeouts: Timeouts;
 	logs: {maxBytesPerJob: number; maxJobLogs: number};
 	snapshot: {maxFiles: number; maxBytes: number};
+	defaultDelivery: 'download' | 'shared';
+	artifacts: {retentionHours: number; maxBytes: number; maxConcurrentDownloads: number};
+	uploads: {maxStoredBytes: number};
 };
 
 /** Paths fixed once at startup; they never follow a child process' cwd. */
@@ -55,6 +58,10 @@ export type StoragePaths = {
 	jobsDir: string;
 	projectsStateDir: string;
 	logsDir: string;
+	artifactsDir: string;
+	artifactStateDir: string;
+	uploadsDir: string;
+	uploadedProjectsDir: string;
 	configFile: string;
 };
 
@@ -98,6 +105,9 @@ const DEFAULTS: ServerConfig = {
 	},
 	logs: {maxBytesPerJob: 1024 * 1024, maxJobLogs: 200},
 	snapshot: {maxFiles: 20_000, maxBytes: 2 * 1024 * 1024 * 1024},
+	defaultDelivery: 'download',
+	artifacts: {retentionHours: 168, maxBytes: 20 * 1024 ** 3, maxConcurrentDownloads: 4},
+	uploads: {maxStoredBytes: 20 * 1024 ** 3},
 };
 
 export const storagePathsFor = (baseDir: string, {configFile}: {configFile?: string} = {}): StoragePaths => {
@@ -116,6 +126,10 @@ export const storagePathsFor = (baseDir: string, {configFile}: {configFile?: str
 		jobsDir: path.join(stateDir, 'jobs'),
 		projectsStateDir: path.join(stateDir, 'projects'),
 		logsDir: path.join(dataDir, 'logs'),
+		artifactsDir: path.join(baseDir, 'artifacts'),
+		artifactStateDir: path.join(stateDir, 'artifacts'),
+		uploadsDir: path.join(dataDir, 'uploads'),
+		uploadedProjectsDir: path.join(dataDir, 'projects'),
 		configFile: configFile ?? path.join(dataDir, 'config.json'),
 	};
 };
@@ -127,8 +141,8 @@ type Env = Record<string, string | undefined>;
 
 /**
  * Load and validate configuration. `baseDir` is the service working directory (or the
- * install directory); all runtime data lives in `<baseDir>/.remotion-mcp/`. Nothing
- * outside it is written. `configFile` and `defaultTokenFile` place config.json and the
+ * install directory); runtime state/cache lives in `<baseDir>/.remotion-mcp/`,
+ * and downloadable files live in `<baseDir>/artifacts/`. `configFile` and `defaultTokenFile` place config.json and the
  * token next to the launcher in an installed release.
  */
 export const loadConfig = ({
@@ -188,8 +202,8 @@ export const loadConfig = ({
 	// allowedRoots
 	const allowedRoots = pick('allowedRoots');
 	const normalizedRoots: string[] = [];
-	if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) {
-		errors.push({field: 'allowedRoots', message: 'must be a non-empty array of "~/..." paths'});
+	if (!Array.isArray(allowedRoots)) {
+		errors.push({field: 'allowedRoots', message: 'must be an array of "~/..." paths (empty disables legacy shared projects)'});
 	} else {
 		for (const root of allowedRoots) {
 			const normalized = typeof root === 'string' ? normalizeHomeRelativeRoot(root) : null;
@@ -290,12 +304,30 @@ export const loadConfig = ({
 		}
 	}
 
+	const defaultDelivery = pick('defaultDelivery');
+	if (defaultDelivery !== 'download' && defaultDelivery !== 'shared') errors.push({field: 'defaultDelivery', message: 'must be download or shared'});
+	const artifacts = {...DEFAULTS.artifacts};
+	if (fileConfig.artifacts !== undefined) {
+		if (!isPlainObject(fileConfig.artifacts)) errors.push({field: 'artifacts', message: 'must be an object'});
+		else for (const [key, value] of Object.entries(fileConfig.artifacts)) {
+			if (!(key in artifacts) || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) errors.push({field: `artifacts.${key}`, message: 'must be a known positive safe integer'});
+			else artifacts[key as keyof typeof artifacts] = value;
+		}
+	}
+
+	if (artifacts.retentionHours > 87600) errors.push({field: 'artifacts.retentionHours', message: 'must not exceed 87600 hours'});
+	const uploads = {...DEFAULTS.uploads};
+	if (fileConfig.uploads !== undefined) {
+		if (!isPlainObject(fileConfig.uploads) || Object.keys(fileConfig.uploads).some(k => k !== 'maxStoredBytes') || !Number.isSafeInteger(fileConfig.uploads.maxStoredBytes) || Number(fileConfig.uploads.maxStoredBytes) < 1) errors.push({field: 'uploads', message: 'must contain a positive safe integer maxStoredBytes'});
+		else uploads.maxStoredBytes = Number(fileConfig.uploads.maxStoredBytes);
+	}
+
 	// The runtime directory must stay Mac-private: never inside a shared project root.
 	const realRuntime = path.join(realpathOrResolve(absBase), RUNTIME_DIR_NAME);
 	for (const root of normalizedRoots) {
 		const absRoot = homeRelativeToAbsolute(root, homeDir);
 		const realRoot = realpathOrResolve(absRoot);
-		if (isWithin(realRuntime, realRoot) || isWithin(storage.runtimeDir, absRoot)) {
+		if (isWithin(realRuntime, realRoot) || isWithin(storage.runtimeDir, absRoot) || isWithin(realpathOrResolve(storage.artifactsDir), realRoot)) {
 			errors.push({
 				field: 'workingDirectory',
 				message: `runtime data directory ${RUNTIME_DIR_NAME}/ would be inside the shared project root ${root}; start the service from a Mac-private directory`,
@@ -347,6 +379,9 @@ export const loadConfig = ({
 		timeouts,
 		logs,
 		snapshot,
+		defaultDelivery: defaultDelivery as 'download' | 'shared',
+		artifacts,
+		uploads,
 		homeDir,
 		storage,
 		token,
@@ -382,8 +417,13 @@ export const ensureStorageLayout = (storage: StoragePaths) => {
 		storage.jobsDir,
 		storage.projectsStateDir,
 		storage.logsDir,
+		storage.artifactsDir,
+		storage.artifactStateDir,
+		storage.uploadsDir,
+		storage.uploadedProjectsDir,
 	]) {
 		fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+		if ([storage.artifactsDir, storage.uploadsDir, storage.uploadedProjectsDir, storage.artifactStateDir].includes(dir) && fs.lstatSync(dir).isSymbolicLink()) throw new ConfigError([{field: 'storage', message: 'Transfer storage directories must not be symlinks'}]);
 	}
 	const ignore = path.join(storage.runtimeDir, '.gitignore');
 	if (!fs.existsSync(ignore)) {

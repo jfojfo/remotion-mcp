@@ -1,16 +1,19 @@
 # remotion-mcp
 
-运行在 **Mac** 上的 Remotion MCP 服务，供 **Linux Agent** 通过 MCP（Streamable HTTP，`/mcp`）远程准备、预览和渲染共享目录中的 Remotion 工程。
+运行在 **Mac** 上的 Remotion MCP 服务，供 **Linux Agent** 上传 Remotion 工程、准备环境、预览和渲染，再通过 HTTP 下载校验过的成品。**当前版本 0.3.3，正常流程不需要共享目录或双方 Home 路径一致。**
 
 ```text
-Linux Agent ──MCP over HTTP + Bearer Token──▶ Mac: remotion-mcp
-     │                                            │
-     └──────── 同一共享目录：~/work/project/<工程> ──┘
+Linux 本地工程 ──HTTP tar.gz 上传──▶ Mac 私有工程版本
+Linux Agent ──MCP /mcp──▶ 环境准备、合成查询、渲染、状态、清理
+Linux 本地成品 ◀──HTTP /artifacts/...── Mac 私有已验证产物
 ```
 
-- 两端以 **Home 相对路径** 指定工程：`~/work/project/<name>`。两端 Home 可以不同，只要共享目录都挂载在各自的 `~/work/project` 下。
-- Mac 端为每个工程建立私有工作副本，用工程自己的 `package-lock.json` 执行 `npm ci`，并使用**工程本地**的 `@remotion/cli` 渲染。**不需要全局安装 Remotion**；Linux 端也不需要安装 Remotion。
-- 共享工程中只会写入你指定的 `out/` 成品文件；不会写入 `node_modules`，也不会修改源文件。
+使用与部署见本文；数据流和生命周期见 [当前架构](docs/architecture.md)，功能与验收范围见 [实现与验收](docs/implementation-plan.md)，实测结果见 [验收摘要](docs/verification/README.md)。
+
+- 文件传输与 MCP 使用同一服务端口。工程 HTTP POST 和成品 GET/HEAD 均无需认证；MCP 和源码删除仍需 Bearer 认证。文件字节不进入 MCP JSON 或对话上下文。
+- Mac 用工程自己的 `package-lock.json` 安装依赖和使用工程本地 Remotion CLI。Linux 不需要安装 Remotion，双方都不需要全局 Remotion。
+- 上传得到不可变的 `upload:<project-id>/<revision>` 句柄。每次渲染也保存独立产物，相同 `output` 不覆盖历史产物。
+- 原 `~/work/project/...` 输入和 `delivery:"shared"` 输出保留为兼容模式；只有显式选择它们时才需要共享目录。`allowedRoots: []` 可关闭共享工程输入。
 
 ## 1. 运行要求
 
@@ -20,7 +23,7 @@ Linux Agent ──MCP over HTTP + Bearer Token──▶ Mac: remotion-mcp
 | Node.js | **≥ 22**（已用 Node 24 验证），附带 npm（已用 npm 11 验证） |
 | 网络 | 首次准备工程需访问 npm registry；托管浏览器（Chrome Headless Shell）首次需从 Remotion 下载，也可配置本机 Chrome |
 | 工程 | 根目录有 `package.json` **和 `package-lock.json`**；声明 `remotion`、`@remotion/cli`、`react`、`react-dom`；所有 `@remotion/*` 版本与 `remotion` 一致（已用 4.0.541 验证）；只支持 npm |
-| Linux | 任意 MCP Client（支持 Streamable HTTP 和自定义请求头），能读写同一共享目录 |
+| Linux | Node ≥22 的上传/下载客户端，以及支持 Streamable HTTP 和自定义请求头的 MCP Client |
 
 ## 2. 安装
 
@@ -34,9 +37,9 @@ npm run package -- --out=~/work/tools/remotion-mcp
 ~/work/tools/remotion-mcp/remotion-mcp --version
 ```
 
-`npm run package` 会先编译，再把 `dist/`、`helpers/` 和仅生产依赖（`npm ci --omit=dev`）放进 `<安装目录>/app/`，并写入启动器 `remotion-mcp` 和参考配置 `config.example.json`。
+`npm run package` 会先编译，再把 `dist/`、`helpers/` 和仅生产依赖（`npm ci --omit=dev`）放进 `<安装目录>/app/`，并写入启动器 `remotion-mcp`、客户端命令 `remotion-mcp-client` 和参考配置 `config.example.json`。
 
-**升级**：拉取新源码后再执行同一条 `npm run package -- --out=~/work/tools/remotion-mcp`，然后重启服务。这条命令只替换 `app/`、启动器和 `config.example.json`；`config.json`、`token` 和 `.remotion-mcp/` 保持不变。
+**升级**：拉取新源码后再执行同一条 `npm run package -- --out=~/work/tools/remotion-mcp`，然后重启服务。这条命令只替换 `app/`、启动器和 `config.example.json`；`config.json`、`token`、`.remotion-mcp/` 和 `artifacts/` 保持不变。
 
 启动器用 `PATH` 上的 `node`（≥ 22）运行服务，也可以用环境变量 `REMOTION_MCP_NODE` 指定 Node 的绝对路径。服务也用这个 Node 和它旁边的 npm 运行 `npm ci`、工程自带的 Remotion CLI 和辅助脚本，所以没有做成单个二进制文件。Node 升级后，Mac 端环境键会变化，各工程需要重新执行 `prepare_project`。
 
@@ -45,6 +48,8 @@ npm run package -- --out=~/work/tools/remotion-mcp
 ```text
 ~/work/tools/remotion-mcp/
 ├── remotion-mcp                启动器（launchd 指向它）
+├── remotion-mcp-client         上传工程、下载成品的客户端命令
+├── artifacts/<project-id>/<job-id>/out/...  已校验成品（不随 cache 清理）
 ├── config.json                 配置（你创建，chmod 600）
 ├── token                       Bearer 令牌（你创建，chmod 600）
 ├── config.example.json         参考配置（升级时更新）
@@ -57,7 +62,9 @@ npm run package -- --out=~/work/tools/remotion-mcp
     └── data/                       需要保留
         ├── endpoint.json           实际监听地址
         ├── server.lock             单实例锁
-        ├── state/                  任务记录、工程登记、浏览器状态
+        ├── projects/               上传的源码/素材固定版本
+        ├── uploads/                接收工程包的临时目录
+        ├── state/                  任务记录、工程登记、产物清单、浏览器状态
         └── logs/                   每个任务的日志（已脱敏）
 ```
 
@@ -75,7 +82,7 @@ npm run package -- --out=~/work/tools/remotion-mcp
 
 ### 4.1 令牌
 
-服务永远需要 Bearer Token（≥ 16 字符），从环境变量 `REMOTION_MCP_TOKEN` 或权限为 `600` 的文件读取。令牌不会出现在日志或响应中。
+MCP 调用和源码删除需要 Bearer Token（≥ 16 字符），工程上传和成品下载不需要认证。服务启动仍须配置令牌，从环境变量 `REMOTION_MCP_TOKEN` 或权限为 `600` 的文件读取。令牌不会出现在日志或响应中。
 
 Mac 端令牌放在安装目录的 `token` 中（`config.json` 未设置 `tokenFile` 时默认读取它）：
 
@@ -109,8 +116,11 @@ chmod 600 config.json
 | --- | --- | --- |
 | `host` | `127.0.0.1` | 监听地址。Linux 通过 SSH 隧道或反向代理接入（见 4.3） |
 | `port` | `9005` | 监听端口（0 = 随机，实际端口写入 `endpoint.json`） |
-| `allowedRoots` | `["~/work/project"]` | 允许的共享工程根，只能是 `~/...` 形式 |
-| `allowedOrigins` | `[]` | 允许的浏览器 Origin；带其他 Origin 的请求返回 403，不带 Origin 的请求允许 |
+| `allowedRoots` | `["~/work/project"]` | 兼容模式允许的共享工程根；只用上传模式时可设 `[]` |
+| `defaultDelivery` | `"download"` | 默认托管下载；`"shared"` 仅供旧流程迁移 |
+| `artifacts` | 168 小时、20 GiB、4 并发 | `retentionHours`、`maxBytes`、`maxConcurrentDownloads`；过期成品在启动、提交及每 5 分钟清理，下载中不删除 |
+| `uploads.maxStoredBytes` | 20 GiB | 已上传源码版本容量上限；需显式删除不用的版本 |
+| `allowedOrigins` | `[]` | MCP/工程路由允许的浏览器 Origin；未允许的来源返回 403；不带 Origin 的请求允许；成品 GET/HEAD 不检查 Origin |
 | `tokenFile` | `token` | 令牌文件；`~/` 相对 Home，其他相对路径相对安装目录 |
 | `node` / `npm` | 服务自身的 Node 及其旁边的 npm | 渲染子进程使用的 Node/npm 绝对路径 |
 | `browserExecutable` | `null` | `null` = 托管浏览器（`prepare_project` 时下载到 `cache/browsers/`）；或本机 Chrome 的绝对路径 |
@@ -132,7 +142,7 @@ chmod 600 config.json
   ssh -N -L 127.0.0.1:9005:127.0.0.1:9005 YOUR_USER@<mac-host>
   ```
 
-- TLS 入口：由 Mac 上的反向代理（如 Caddy、nginx）提供 HTTPS，并转发到 `http://127.0.0.1:9005/mcp`；Linux 客户端使用代理的 HTTPS 地址。
+- TLS 入口：由 Mac 上的反向代理（如 Caddy、nginx）提供 HTTPS，将 `/mcp`、`/projects`、`/artifacts/...` 转发到本机 9005 端口，并保留一致的代理路径前缀；Linux 客户端使用代理的 HTTPS 地址。
 
 `127.0.0.1` 指运行客户端的那台机器；Linux 使用此地址时，必须先建立隧道。不要把端口直接暴露到公网。
 
@@ -169,8 +179,7 @@ tail -f ~/work/tools/remotion-mcp/service.log                                   
 
 ## 6. Linux 端接入
 
-1. 把同一共享目录挂载为 Linux 用户的 `~/work/project`（与 Mac 端 `allowedRoots` 中的根对应）。
-2. 按 §4.3 建立 SSH 隧道，再在 Linux MCP Client 中添加 HTTP 服务（使用 TLS 入口时替换为代理地址）：
+无需挂载共享目录。按 §4.3 建立 SSH 隧道或使用已有安全入口，再在 Linux MCP Client 中添加 HTTP 服务（使用代理时替换地址）。代理须同时转发 `/mcp`、`/projects` 和 `/artifacts/`，支持大文件上传、下载及 Range 请求：
 
 ```json
 {
@@ -206,41 +215,124 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | `get_server_info` | 同步 | 版本、实际 OS/CPU 架构、Node/npm、浏览器状态、存储（相对安装目录）、限制、恢复问题。不下载任何东西 |
 | `prepare_project` | 异步 | 快照工程 → Mac 上 `npm ci`（环境不变时复用）→ 确保浏览器可启动 |
 | `list_compositions` | 同步 | 用当前源码打包并返回合成 ID、尺寸、fps、时长（支持 `inputProps`） |
-| `render_still` | 异步 | 渲染单帧 PNG 到 `out/`，解码校验后交付 |
-| `submit_render` | 异步 | 渲染 H.264 MP4 到 `out/`，ffprobe + 完整解码校验后交付 |
-| `get_render_job` | 同步 | 状态、阶段及阶段内进度、成品或错误、增量日志 |
+| `render_still` | 异步 | 渲染单帧 PNG，解码校验后保存为可下载产物 |
+| `render_contact_sheet` | 异步 | 一次浏览器渲染 1–24 帧，按请求顺序生成带帧号/秒数的 PNG 拼图 |
+| `submit_render` | 异步 | 渲染 H.264 MP4 或 ProRes MOV，支持帧范围、按次编码选项，ffprobe + 完整解码后交付 |
+| `get_render_job` | 同步/有界等待 | 默认小摘要；支持阶段计时、近期速度/帧 ETA，按需取增量日志 |
 | `cancel_render_job` | 同步 | 取消排队任务，或停止运行中任务及其全部进程 |
 | `cleanup_project` | 同步 | 只删除该工程的 `.remotion-mcp/cache/projects/<id>/` |
 
+**工具发现**：当前版本 0.3.3，共 9 个工具。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
+
 异步工具立即返回 `jobId`；用 `get_render_job` 轮询。任务状态：`queued → running → succeeded | failed | cancelled | interrupted`；阶段：`snapshot → install → bundle → render → verify → publish`（视具体任务）。
 
-### 7.1 一次完整制作
+### 7.1 一次完整制作（无共享目录）
 
-```jsonc
-// 1. 准备（首次会 npm ci 并准备浏览器，之后复用）
-{"name": "prepare_project", "arguments": {"project": "~/work/project/demo", "entry": "src/index.ts"}}
-// → {"jobId": "job_…", "status": "queued", …}
-{"name": "get_render_job", "arguments": {"jobId": "job_…"}}
-// → status "succeeded"，result 中有 environmentKey、dependenciesReused、versions、runtime（darwin/arm64）
+Linux 客户端使用同一仓库的独立本地副本，执行 `npm ci && npm run build`，然后运行 `node dist/client.js`；也可使用打包目录的 `remotion-mcp-client`。不要跨 Mac/Linux 复用 node_modules。
 
-// 2. 查询合成
-{"name": "list_compositions", "arguments": {"project": "~/work/project/demo", "entry": "src/index.ts", "inputProps": {"title": "Hello"}}}
-// → {"compositions": [{"id": "Basic", "width": 640, "height": 360, "fps": 30, "durationInFrames": 60, "durationInSeconds": 2}, …]}
-
-// 3. 预览一帧
-{"name": "render_still", "arguments": {"project": "~/work/project/demo", "entry": "src/index.ts", "compositionId": "Basic", "frame": 10, "inputProps": {"title": "Hello"}, "output": "out/preview.png"}}
-
-// 4. 渲染视频
-{"name": "submit_render", "arguments": {"project": "~/work/project/demo", "entry": "src/index.ts", "compositionId": "Basic", "inputProps": {"title": "Hello"}, "output": "out/final.mp4"}}
-
-// 5. 轮询进度和日志（把 log.nextCursor 作为下一次的 logCursor）
-{"name": "get_render_job", "arguments": {"jobId": "job_…", "logCursor": 0, "maxLogBytes": 65536}}
-// → succeeded 时 artifact = {"path": "~/work/project/demo/out/final.mp4", "bytes": …, "sha256": "…", "media": {"videoCodec": "h264", "frames": 60, …}}
+```bash
+export REMOTION_MCP_URL=http://127.0.0.1:9005/mcp
+node dist/client.js upload ~/videos/demo --name=demo
 ```
 
-Linux 端可用 `sha256sum` 核对 `artifact.sha256`。成品只有在完整校验后才以最终文件名出现；**已存在的文件永远不会被覆盖**（`OUTPUT_EXISTS`），请换一个输出名。
+客户端会按快照规则排除 node_modules、.git、缓存、根目录 out/build/dist，打包源码、依赖清单/锁文件和 public 素材。上传只接受自包含的 tar.gz，package.json 和 package-lock.json 在包根；不接受符号链接、硬链接、越界/重复/大小写冲突路径。压缩包、展开内容和文件数量受 snapshot 配置限制。上传工程是可信代码，会在 Mac 执行安装和工程配置；工作副本不是代码沙箱。
 
-### 7.2 错误
+响应中的 `project` 如 `upload:demo-<hash>/<revision>`，原样用于后续 MCP 请求：
+
+```jsonc
+{"name":"prepare_project","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts"}}
+// 轮询准备任务至 succeeded，再查询合成、预览或渲染
+{"name":"list_compositions","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts"}}
+{"name":"render_still","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts","compositionId":"Basic","frame":10,"output":"out/preview.png"}}
+{"name":"submit_render","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts","compositionId":"Basic","output":"out/final.mp4"}}
+{"name":"get_render_job","arguments":{"jobId":"job_…","waitMs":20000}}
+```
+
+任务 succeeded 表示服务端产物已验证并持久化，可下载；`artifact.kind` 为 download，返回 downloadPath、artifactId、filename、bytes、sha256、media 和 expiresAt。`artifact.path` 在新模式中是 HTTP 路径；旧任务仍保留原共享路径，请按 kind/downloadPath 区分。实际服务器文件位于 `<安装目录>/artifacts/<project-id>/<job-id>/<output>`，例如 out/final.mp4 是产物内部的逻辑路径，不写入上传工程。
+
+```bash
+node dist/client.js pull job_… --output=~/videos/demo/final.mp4
+# 允许替换客户端已有的普通文件：
+node dist/client.js pull job_… --output=~/videos/demo/final.mp4 --overwrite
+```
+
+客户端下载到同目录的隐藏 partial，支持断点续传，核对字节数和 SHA-256 后才提交本地目标；默认拒绝覆盖。下载失败可以重试，不需要重新渲染。相同输出名的不同任务有不同 URL，旧任务仍能下载其原始内容。不要把下载目标设回 virtiofs 后又要求另一端立即可见。
+
+修改源码后，用相同 --name 再上传；得到新 revision，旧版本不变，package.json/锁文件和 Mac 运行环境不变时可复用原工程依赖，不必反复 prepare。同一版本重复上传返回同一固定版本。上传源码不会自动过期；用下列命令删除不用的源码版本（忙碌时拒绝），不影响已有产物或历史任务：
+
+```bash
+node dist/client.js delete-project 'upload:demo-<hash>/<revision>'
+```
+
+独立 HTTP 接口（同端口；上传和下载免认证，只有删除源码要求 Authorization: Bearer；MCP 调用仍需认证）：
+
+调用 MCP `get_server_info`，读取返回的 `fileTransfer` 即可获得完整接口说明，无需另查本文：包含服务入口与代理前缀的拼接规则、上传参数与认证、tar.gz 根目录要求及排除项、当前配置的大小/数量限制、响应字段、下载与断点续传、大小/SHA-256 校验、源码版本删除、错误状态以及 curl/MCP 调用示例。MCP 连接初始化说明及工具说明均提示这个入口。此字段只返回说明和元数据，工程包和成品仍通过独立 HTTP 传输。
+
+| 接口 | 用途 |
+| --- | --- |
+| POST /projects?name=demo | 无需认证；application/gzip 请求体，接收工程包并返回版本句柄 |
+| DELETE /projects/<project-id>/<revision> | 删除指定上传源码版本；保留缓存清理入口、任务记录和产物 |
+| GET /artifacts/<project-id>/<job-id>/<output> | 无需认证的流式下载；支持单段 Range、ETag/If-Range |
+| HEAD /artifacts/<project-id>/<job-id>/<output> | 无需认证；返回大小、类型、摘要 ETag，不返回文件内容 |
+
+产物保存期限默认 7 天，容量上限默认 20 GiB；上传源码另有 20 GiB 上限。容量不足明确失败，不会自动淘汰仍在保留期的成品；下载一次不会删除。过期返回 410、未知产物 404、暂不可用 503、并发繁忙 409、容量不足 507。下载链接不含令牌，也不会公开 Mac 绝对路径。
+
+兼容旧模式时，可继续传 `project:"~/work/project/demo"`。默认仍保存为 HTTP 下载产物；选择 `delivery:"shared"` 才写回工程 out/，此时才允许 overwrite:true。旧流程也可显式配置 `defaultDelivery:"shared"`；此配置下上传工程须在请求中指定 `delivery:"download"`。旧 virtiofs 覆盖失败结论见 [验收摘要](docs/verification/README.md#已知限制与未验证项)，HTTP 流程成功不改变该历史结论。
+
+### 无需凭据的成品下载
+
+返回的 downloadPath 可通过普通 HTTP GET/HEAD 访问，不需 Authorization、签名 URL 或读取 MCP headers.sh。将 downloadPath 接到服务入口地址即可；有反向代理路径前缀时保留该前缀。示例：
+
+```bash
+curl --fail --location \
+  'http://<service-host>:9005/artifacts/<project-id>/<job-id>/out/final.mp4' \
+  --output final.mp4
+```
+
+下载完成后按 MCP 返回的 bytes、sha256 核对文件。文件内容经 HTTP 保存到本地，不进入 MCP 工具返回或模型上下文；客户端本身是否允许执行下载命令，仍取决于其权限策略。已有下载客户端的 pull 命令仍先通过认证 MCP 查询任务元数据，再匿名下载文件；无需通过模型逐块搬运 base64。
+
+工程上传 POST /projects 无需认证；上传客户端不读取令牌文件、不发送认证头。带 Origin 的工程请求仍按服务配置检查允许的来源，普通命令行客户端不需要添加 Origin。源码删除和 MCP 调用继续认证。文件字节走独立 HTTP，MCP 只传渲染控制和元数据。
+
+### 7.2 局部预览、编码与拼图
+
+```jsonc
+// 检查第 300–359 帧（两端包含，共 60 帧），动画保持原来的时间位置
+{"name":"submit_render","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts","compositionId":"Demo","frameRange":[300,359],"scale":0.5,"crf":26,"pixelFormat":"yuv420p","colorSpace":"bt709","imageFormat":"png","output":"out/preview.mp4"}}
+
+// ProRes 母版：必须 .mov，使用 profile 控制质量，不传 CRF
+{"name":"submit_render","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts","compositionId":"Demo","codec":"prores","proResProfile":"hq","output":"out/master.mov"}}
+
+// 两行三列的抽帧检查；只快照/打包一次并复用同一浏览器
+{"name":"render_contact_sheet","arguments":{"project":"upload:demo-<hash>/<revision>","entry":"src/index.ts","compositionId":"Demo","frames":[0,30,60,90,120,150],"columns":3,"scale":0.25,"output":"out/check.png"}}
+```
+
+| 视频选项 | 约定 |
+| --- | --- |
+| `frameRange` | 从 0 开始的 `[start,end]`，两端包含；按本次快照和 inputProps 的实际时长检查。未提供时沿用工程配置，通常渲染整条 |
+| `codec` | `h264`（默认，`.mp4`）或 `prores`（`.mov`） |
+| `crf` / `videoBitrate` | H.264 质量或目标码率，二者不能同时指定；CRF 0–51，码率示例 `8M`。CRF 与硬件编码请求不兼容 |
+| `pixelFormat` | 工具 schema 列出的像素格式；ProRes HQ 默认 `yuv422p10le`，4444 profile 默认 `yuva444p10le`。最终文件不符合显式请求时校验失败 |
+| `colorSpace` / `imageFormat` | `default`、`bt601`、`bt709`、`bt2020-ncl`；中间帧 `jpeg` 或 `png`。有限范围 H.264 建议一起指定 `pixelFormat:yuv420p,colorSpace:bt709,imageFormat:png` |
+| `scale` | 大于 0、至多 16；缩放后尺寸必须满足像素格式要求，不改变 fps 或选帧范围 |
+| `x264Preset` | H.264 的 `ultrafast` 至 `placebo` 标准预设；取舍速度与压缩效率 |
+| `proResProfile` | `proxy`、`light`、`standard`、`hq`、`4444`、`4444-xq`；不能与 CRF、码率、x264 preset 混用 |
+| `hardwareAcceleration` | `disable`、`if-possible`、`required`；控制视频编码，与 Chrome GL 是两件事；实际支持由工程本地 Remotion/编码器决定 |
+| `gl` | `angle`、`swangle`、`egl`、`swiftshader`、`vulkan`、`angle-egl`；同样支持合成查询、单帧和拼图 |
+
+显式传入的选项优先于工程配置；未提供的质量选项由工程本地 CLI 读取配置和默认值。服务始终固定受支持的输出类型、浏览器和路径。选项记录在任务 `params` 和详细 `result.requestedOptions` 中；`artifact.media` 报告 ffprobe 实测的像素格式、颜色范围/空间、码率和 ProRes profile。JPEG 路径可能保留全范围，单独指定 `yuv420p` 不能保证最终范围；显式选择 PNG/BT.709 能通过 Remotion 的转换路径输出有限范围，代价可能是帧生成更慢。
+
+单帧同样支持 `scale`、`gl`、`overwrite`。拼图要求帧号互不重复，保持请求顺序，默认 3 列、scale 0.25；限制每格宽高 ≤4096、整图 ≤1600 万像素，整个批次受 `timeouts.stillMs` 限制。任一帧失败不发布拼图。详细结果 `result.cells` 给出原帧号、秒数与图上坐标。拼图 helper 使用工程本地 Renderer，复用浏览器；普通单帧/视频仍使用 CLI，不依赖全局 Remotion，也不隐式升级工程版本。
+
+### 7.3 状态、日志与 GPU
+
+- `get_render_job` 无日志参数时默认 `view:"summary"`，`log.text` 为空，错误只带有界诊断；`view:"details"` 返回详细结果和日志（默认 8 KiB）。旧调用显式传 `logCursor`/`maxLogBytes` 时自动进入 details。显式 summary 与日志参数冲突。
+- 日志 cursor 是同一任务的**字节偏移**，原样回传 `log.nextCursor`。越过末尾会调整到末尾并返回空日志；`cursorAdjusted` 表示调整，`truncatedBefore` 表示旧内容已轮转丢弃。UTF-8 单字超过请求字节预算时，返回 `minBytesRequired`；提高预算后使用原游标重试。每页上限仍为 256 KiB。
+- `waitMs` 范围 0–20000，`sinceRevision` 可传上次响应的 revision；记录改变、任务终止或等待超时即返回。HTTP 断连只结束等待，不取消后台任务。只读查询传输失败可以退避重试，不能因此自动重新提交渲染。
+- `timing` 报告总运行耗时、阶段耗时和 `phaseDurationsMs`。`renderFps` 使用近期实际帧进度；`frameEtaSeconds` 仅估算剩余帧渲染时间，不包含编码、验证和发布。样本不足、停滞或阶段切换后为 null；排队/历史无计时记录的任务 timing 为 null。中断恢复保留最后一次计时采样，终态不再给 ETA。
+- `result.gpu` 来自**本次 CLI/helper 启动的真实渲染浏览器进程**，通过受管启动器观察 CDP，报告 renderer、vendor、能力与来源；无可靠证据时为 unknown，不从速度猜测。`swangle` 使用 SwiftShader 软件渲染。`get_server_info.browser.lastRenderGpu` 展示最近一次已验证渲染的缓存信息与时间，不启动浏览器或下载东西。
+- GPU 的 Video Encode 能力不表示 FFmpeg 使用了硬件编码；当前 `gpu.videoEncoder` 无实际证据时保持 unknown。`REMOTION_MCP_ACCESS_LOG=1` 可记录 HTTP 请求 ID、工具名、游标、字节数、耗时和断连原因，不记录 token 或完整工具参数。
+
+### 7.4 错误
 
 失败时返回 `{"error": {"code", "message", "details"}}`（工具调用 `isError: true`，或任务记录的 `error`）。日志与错误中的路径已转换为工程相对路径或 `.remotion-mcp/...`，不会暴露 Mac 绝对路径和令牌。
 
@@ -248,7 +340,7 @@ Linux 端可用 `sha256sum` 核对 `artifact.sha256`。成品只有在完整校�
 
 | 错误码 / 现象 | 原因与处理 |
 | --- | --- |
-| HTTP 401 | 缺少或错误的 `Authorization: Bearer <TOKEN>` |
+| HTTP 401 | MCP 或源码删除请求缺少/错误 Bearer 认证；工程 POST 和成品 GET/HEAD 不要求认证 |
 | HTTP 403 | 请求带有未列入 `allowedOrigins` 的 Origin |
 | `PROJECT_PATH_NOT_ALLOWED` / `PROJECT_PATH_INVALID` | 路径不是 `~/work/project/<name>` 形式，或经符号链接跳出了共享根 |
 | `PROJECT_LOCK_REQUIRED` | 工程缺少 `package-lock.json`：在工程中执行 `npm install` 生成并提交 |
@@ -261,7 +353,7 @@ Linux 端可用 `sha256sum` 核对 `artifact.sha256`。成品只有在完整校�
 | `ASSET_LOAD_FAILED` | 素材（`staticFile()` 等）不存在或无法加载 |
 | `COMPOSITION_NOT_FOUND` / `FRAME_OUT_OF_RANGE` | 合成 ID 或帧号不对：先 `list_compositions` |
 | `OPERATION_TIMEOUT` | `delayRender()` 未释放或超过 `timeouts.*`；检查工程或调大超时 |
-| `OUTPUT_EXISTS` / `OUTPUT_PATH_INVALID` / `OUTPUT_WRITE_FAILED` | 目标已存在 / 不在 `out/` 内或 `out/` 是符号链接 / 共享目录不可写或空间不足 |
+| `OUTPUT_EXISTS` / `OUTPUT_PATH_INVALID` / `OUTPUT_WRITE_FAILED` | 目标已存在且未显式允许覆盖、或目标被活动任务占用 / 不在 `out/` 内、符号链接、扩展名与编码不匹配 / 共享目录不可写或空间不足 |
 | `SOURCE_CHANGED` | 快照期间工程文件被修改；稍后重试 |
 | `INTERRUPTED` | 服务重启或停止；重新提交 |
 | `get_server_info.recoveryIssues` 非空 | 重启后有遗留进程无法确认已停止，相关工程保持忙碌直到进程退出（每 10 秒重试） |
@@ -270,7 +362,7 @@ Linux 端可用 `sha256sum` 核对 `artifact.sha256`。成品只有在完整校�
 
 ## 9. 清理
 
-- `cleanup_project` 只删除该工程在 Mac 上的可再生成数据（工作副本、`node_modules`、临时文件）。**不删除**：共享工程中的任何文件（包括 `out/` 成品）、其他工程的缓存、共用浏览器、任务记录和日志。
+- `cleanup_project` 只删除该工程在 Mac 上的可再生成数据（工作副本、`node_modules`、临时文件）。**不删除**：上传源码、托管成品、共享工程中的任何文件（包括 `out/` 成品）、其他工程的缓存、共用浏览器、任务记录和日志。
 - 结果：`cleaned`（含 `reclaimedBytes`，为删除的普通文件逻辑大小之和）、`nothing_to_clean`、`partial`（`failures` 列出无法删除的项，环境已标记为未就绪）。
 - 工程有排队或运行中的任务时返回 `PROJECT_BUSY`，不做任何删除；从未使用过的工程返回 `PROJECT_NOT_FOUND`。
 - **清理后需要重新 `prepare_project`** 才能查询或渲染；旧任务及其成品摘要仍可查询。
@@ -280,8 +372,9 @@ Linux 端可用 `sha256sum` 核对 `artifact.sha256`。成品只有在完整校�
 
 ```bash
 node scripts/seed-test-browser.mjs        # 一次性：为测试准备共用托管浏览器
-npm run test:feature -- F04               # 单个 feature；也可 F10-F14、F04,F06，或不带参数跑 F01–F20
-REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e   # F21：在 Linux Agent 上运行（另需 REMOTION_MCP_URL）
+npm run test:feature -- F04               # 单个 feature；也可 F10-F14、F04,F06，或不带参数跑全部自动化 feature
+REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e:http # F21：Linux 私有目录中的上传/下载流程（另需 REMOTION_MCP_URL）
+REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e   # 旧共享目录流程，保留 virtiofs 失败复现
 ```
 
 浏览器准备脚本默认联网下载。若下载因网络中断而失败，可在可用网络取得完整的 Chrome Headless Shell ZIP，传到 Mac 后导入（必须匹配 Mac 的 CPU 架构；文件名应含实际浏览器版本号）：
@@ -294,9 +387,15 @@ node scripts/seed-test-browser.mjs --zip /path/to/chrome-headless-shell-mac-arm6
 
 测试沙箱位于 `<系统临时目录>/remotion-mcp-tests`（不在仓库内，避免模块解析到仓库的 `node_modules`）。每次运行在 `docs/verification/<run-id>/` 写入 `feature-results.json`、`environment.json`、`commands-and-results.md`、`artifacts.json`。状态只有 `not_run/passed/failed/blocked`：需要真实 Mac 或跨主机环境的 feature 在其他环境下记为 `blocked`，依赖未通过的 feature 也不会记为通过。F22 的文档验收清单见 [`tests/acceptance/F22-documentation.md`](tests/acceptance/F22-documentation.md)。
 
+当前线上版本、HTTP 全流程、渲染及生命周期的实测结果见 [验收摘要](docs/verification/README.md)。运行报告可在核对后合并到摘要，清理重复日志和临时脚本；保留实际版本、结果及未验证边界。
+
 ## 11. 实现说明
 
 - 合成查询：Remotion CLI 没有机器可读的合成列表输出，因此 `list_compositions` 在工作副本中用**工程本地**的 `@remotion/renderer`（随 `@remotion/cli` 安装）执行 `getCompositions`；打包和渲染仍使用工程本地 CLI（`remotion bundle/still/render`）。
 - 浏览器检查：以 CDP 打开一个真实页面并执行脚本来确认浏览器可用（Chrome Headless Shell 不支持 `--dump-dom`）。
 - 媒体校验使用工作副本中 Remotion 自带的 `ffprobe`/`ffmpeg`，Mac 上无需另装。
-- 限制：只支持 npm；输出格式为 PNG 和 H.264 MP4；成品只能写入工程的 `out/`；不覆盖已有文件。
+- 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清 Mac 缓存；上传源码通过 DELETE 删除，托管产物按保留期清理。
+
+### 工具参数未刷新
+
+原始 `tools/list` 包含 `submit_render` 的 `frameRange`、`delivery`、编码参数，以及 `get_render_job` 的 `view`、`waitMs`、`sinceRevision` 等字段，概要说明也逐项列出参数。先通过 `get_server_info` 确认版本为 0.3.3，再重新连接并刷新工具列表；若仍缺字段，在新会话中核对实际连接地址和实例。定位时同时比较初始化版本与原始 `tools/list`，不要仅凭重连状态判断。

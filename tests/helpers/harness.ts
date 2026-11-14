@@ -61,7 +61,7 @@ export const copyFixture = (fixture: string, dest: string) => {
 export const writeServiceConfig = (sandbox: Sandbox, config: Record<string, unknown>) => {
 	const dataDir = path.join(sandbox.serviceDir, '.remotion-mcp', 'data');
 	fs.mkdirSync(dataDir, {recursive: true});
-	fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(config, null, 2));
+	fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({defaultDelivery: 'shared', ...config}, null, 2));
 };
 
 /** Seeds the managed browser location from the shared test cache (avoids re-downloading). */

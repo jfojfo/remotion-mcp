@@ -1,6 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {PNG} from 'pngjs';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {
 	call,
@@ -22,6 +23,10 @@ const systemFfprobe = (() => {
 	} catch {
 		return null;
 	}
+})();
+const systemFfmpeg = (() => {
+	try { return execFileSync('sh', ['-c', 'command -v ffmpeg'], {encoding: 'utf8'}).trim() || null; }
+	catch { return null; }
 })();
 
 describe('F16 MP4 rendering with the project-local CLI', () => {
@@ -58,6 +63,88 @@ describe('F16 MP4 rendering with the project-local CLI', () => {
 		expect(audio.codec_name).toBe('aac');
 		expect(probe.format.format_name).toContain('mp4');
 		expect(Math.abs(Number(probe.format.duration) - 2)).toBeLessThanOrEqual(0.05);
+	});
+
+	it.skipIf(!systemFfmpeg)('F16: frameRange retains original frame positions and crops the corresponding audio, with scale and pixel format applied', async () => {
+		const toneFile = path.join(ctx.sandbox.projectAbs('demo'), 'public/tone.wav');
+		const original = fs.readFileSync(toneFile);
+		const samples = 48000 * 2;
+		const wav = Buffer.alloc(44 + samples * 2);
+		wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+		wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+		wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+		wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+		for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(12000 * Math.sin(2 * Math.PI * (i < 48000 ? 440 : 880) * i / 48000)), 44 + i * 2);
+		fs.writeFileSync(toneFile, wav);
+		try {
+			const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', frameRange: [35, 44], scale: 0.5, crf: 30, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'png', gl: 'swangle', output: 'out/partial.mp4'});
+			const {job} = await waitForJob(ctx.client, sub.data.jobId);
+			expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+			expect(job.artifact.media).toMatchObject({frames: 10, width: 320, height: 180, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709', fps: 30, audioCodec: 'aac'});
+			expect(job.artifact.media.durationInSeconds).toBeCloseTo(10 / 30, 2);
+			const file = path.join(ctx.sandbox.projectAbs('demo'), 'out/partial.mp4');
+			const png = PNG.sync.read(execFileSync(systemFfmpeg!, ['-v', 'error', '-i', file, '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', '-']));
+			const index = (35 * png.width + 35) * 4;
+			expect(png.data[index + 2]).toBeGreaterThan(230);
+			expect(png.data[index]).toBeLessThan(25);
+			const audio = execFileSync(systemFfmpeg!, ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-']);
+			let crossings = 0;
+			const start = 2048;
+			const end = Math.min(audio.length / 4 - 2048, 14000);
+			for (let i = start + 1; i < end; i++) if (audio.readFloatLE((i - 1) * 4) <= 0 && audio.readFloatLE(i * 4) > 0) crossings++;
+			expect(crossings * 48000 / (end - start)).toBeGreaterThan(800);
+			expect(crossings * 48000 / (end - start)).toBeLessThan(960);
+		} finally { fs.writeFileSync(toneFile, original); }
+	});
+
+	it('F16: ProRes produces a fully decoded MOV with the requested profile and pixel format', async () => {
+		const config = path.join(ctx.sandbox.projectAbs('demo'), 'remotion.config.ts');
+		fs.writeFileSync(config, "import {Config} from '@remotion/cli/config';\nConfig.setProResProfile('proxy');\n");
+		try {
+			const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', codec: 'prores', proResProfile: 'hq', frameRange: [0, 5], scale: 0.5, output: 'out/master.mov'});
+			expect(sub.isError, sub.text).toBe(false);
+			const {job} = await waitForJob(ctx.client, sub.data.jobId);
+			expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+			expect(job.artifact.media).toMatchObject({format: 'mov', videoCodec: 'prores', pixelFormat: 'yuv422p10le', frames: 6, width: 320, height: 180, proResProfile: 'hq', majorBrand: 'qt  '});
+			const configured = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', codec: 'prores', frameRange: [0, 5], scale: 0.5, output: 'out/configured.mov'});
+			const configuredJob = (await waitForJob(ctx.client, configured.data.jobId)).job;
+			expect(configuredJob.status, JSON.stringify(configuredJob.error)).toBe('succeeded');
+			expect(configuredJob.artifact.media.proResProfile).toBe('proxy');
+		} finally { fs.unlinkSync(config); }
+	});
+
+	it('F16: per-call quality overrides config; defaults continue using project config', async () => {
+		const config = path.join(ctx.sandbox.projectAbs('demo'), 'remotion.config.ts');
+		fs.writeFileSync(config, "import {Config} from '@remotion/cli/config';\nConfig.setCrf(12);\nConfig.setScale(0.5);\nConfig.setPixelFormat('yuv420p');\n");
+		try {
+			const render = async (args: Record<string, unknown>) => {
+				const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', frameRange: [25, 34], ...args});
+				const {job} = await waitForJob(ctx.client, sub.data.jobId);
+				expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+				return job;
+			};
+			const configured = await render({output: 'out/config.mp4'});
+			const requested = await render({output: 'out/request.mp4', crf: 42, scale: 0.25});
+			expect(configured.artifact.media.width).toBe(320);
+			expect(requested.artifact.media.width).toBe(160);
+			const quality = await render({output: 'out/quality.mp4', crf: 12, scale: 0.25});
+			expect(quality.artifact.bytes).toBeGreaterThan(requested.artifact.bytes);
+		} finally { fs.unlinkSync(config); }
+	});
+
+	it('F16: incompatible options fail before rendering, dynamic range bounds use actual metadata', async () => {
+		for (const options of [{frameRange: [10, 2]}, {codec: 'prores', crf: 20}, {crf: 20, videoBitrate: '2M'}, {codec: 'prores', pixelFormat: 'yuv420p'}, {crf: 20, hardwareAcceleration: 'required'}]) {
+			const res = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/invalid.mp4', ...options});
+			expect(res.isError).toBe(true);
+			expect(res.data.error.code).toBe('INVALID_ARGUMENT');
+		}
+		const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Dynamic', inputProps: {seconds: 2}, frameRange: [50, 59], output: 'out/dynamic-range.mp4'});
+		const {job} = await waitForJob(ctx.client, sub.data.jobId);
+		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		expect(job.artifact.media.frames).toBe(10);
+		const invalid = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Dynamic', inputProps: {seconds: 1}, frameRange: [50, 59], output: 'out/dynamic-bad.mp4'});
+		const failed = (await waitForJob(ctx.client, invalid.data.jobId)).job;
+		expect(failed.error.code).toBe('FRAME_OUT_OF_RANGE');
 	});
 
 	it('F16: a global Remotion CLI is only reported for diagnostics and never used', async () => {

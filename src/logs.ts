@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {readJsonFile, writeJsonAtomic} from './fs-utils.js';
 import type {Redactor} from './redact.js';
+import {ToolError} from './errors.js';
 
 type LogMeta = {baseOffset: number};
 
@@ -16,6 +17,8 @@ export type LogChunk = {
 	truncatedBefore: boolean;
 	/** True when more text is available after `nextCursor`. */
 	hasMore: boolean;
+	cursorAdjusted?: boolean;
+	minBytesRequired?: number;
 };
 
 /**
@@ -72,31 +75,41 @@ export class JobLog {
 	}
 
 	read(cursor = 0, maxBytes = 64 * 1024): LogChunk {
+		if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 256 * 1024) {
+			throw new ToolError('INVALID_ARGUMENT', 'Log cursor must be a non-negative safe integer and maxLogBytes must be 1..262144');
+		}
 		this.meta = readJsonFile<LogMeta>(this.metaFile) ?? this.meta;
 		const base = this.meta.baseOffset;
 		const size = this.size();
 		const end = base + size;
 		const truncatedBefore = cursor < base;
-		const from = Math.min(Math.max(cursor, base), end);
+		let from = Math.min(Math.max(cursor, base), end);
 		const length = Math.min(maxBytes, end - from);
 		let text = '';
 		let next = from;
+		let minBytesRequired: number | undefined;
 		if (length > 0) {
 			const fd = fs.openSync(this.file, 'r');
 			try {
-				const buf = Buffer.alloc(length);
-				const read = fs.readSync(fd, buf, 0, length, from - base);
-				let slice = buf.subarray(0, read);
+				const buf = Buffer.alloc(length + 4);
+				const read = fs.readSync(fd, buf, 0, buf.length, from - base);
+				let start = 0;
+				while (start < read && (buf[start] & 0xc0) === 0x80) start++;
+				from += start;
+				let stop = Math.min(start + maxBytes, read);
+				while (stop > start && stop < read && (buf[stop] & 0xc0) === 0x80) stop--;
+				let slice = buf.subarray(start, stop);
 				// Only return whole lines unless a single line exceeds maxBytes.
 				const lastNl = slice.lastIndexOf(0x0a);
-				if (lastNl !== -1 && from + read < end) slice = slice.subarray(0, lastNl + 1);
+				if (lastNl !== -1 && from + slice.length < end) slice = slice.subarray(0, lastNl + 1);
+				if (slice.length === 0 && start < read) minBytesRequired = buf[start] < 0xe0 ? 2 : buf[start] < 0xf0 ? 3 : 4;
 				text = slice.toString('utf8');
 				next = from + slice.length;
 			} finally {
 				fs.closeSync(fd);
 			}
 		}
-		return {text, cursor: from, nextCursor: next, truncatedBefore, hasMore: next < end};
+		return {text, cursor: from, nextCursor: next, truncatedBefore, hasMore: next < end, cursorAdjusted: from !== cursor, ...(minBytesRequired ? {minBytesRequired} : {})};
 	}
 
 	/** Last lines, used for error details. */

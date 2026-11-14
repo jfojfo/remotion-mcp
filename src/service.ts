@@ -19,9 +19,13 @@ import {
 	type ProjectRef,
 } from './paths.js';
 import {processGroupMembers, processStartTime, terminateGroup, type ProcessRecord} from './process.js';
-import {outputExists, publishArtifact} from './publish.js';
+import {assertOutputTarget, publishArtifact} from './publish.js';
 import {Redactor, type PathRule} from './redact.js';
-import {bundle, listCompositions, renderStill, renderVideo, writePropsFile, type CompositionInfo} from './remotion.js';
+import {bundle, instrumentBrowser, listCompositions, renderContact, renderStill, renderVideo, writePropsFile, type CompositionInfo} from './remotion.js';
+import {parseRenderOptions, glSchema, type ContactOptions} from './render-options.js';
+import {assembleContact} from './contact.js';
+import {JobTiming} from './timing.js';
+import {setTimeout as delay} from 'node:timers/promises';
 import {assertEntryInSnapshot, takeSnapshot} from './snapshot.js';
 import {
 	JobStore,
@@ -45,6 +49,9 @@ import {
 	verifyRemotionPackages,
 } from './workspace.js';
 import {SERVER_NAME, SERVER_VERSION} from './version.js';
+import {ArtifactStore} from './artifacts.js';
+import {ProjectUploads} from './projects.js';
+import {fileTransferInfo} from './file-transfer-info.js';
 
 type LockHolder = {kind: 'job' | 'operation' | 'recovery'; id: string; operation?: string};
 
@@ -63,10 +70,14 @@ const CANCEL_WAIT_MS = 10_000;
 const PROGRESS_PERSIST_MS = 1000;
 
 const now = () => new Date().toISOString();
+const boundedText = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/, '');
+export type JobQuery = {jobId: string; logCursor?: number; maxLogBytes?: number; view?: 'summary' | 'details'; waitMs?: number; sinceRevision?: number};
 
 export type ServerInfo = Record<string, unknown>;
 
 export class Service {
+	readonly artifacts: ArtifactStore;
+	readonly uploads: ProjectUploads;
 	readonly store: JobStore;
 	readonly registry: ProjectRegistry;
 	readonly browser: BrowserManager;
@@ -80,12 +91,16 @@ export class Service {
 	private readonly operationsFile: string;
 	private readonly lockFile: string;
 	private readonly lastPersist = new Map<string, number>();
+	private readonly timings = new Map<string, JobTiming>();
 	private recoveryIssues: {jobId: string | null; projectId: string; project: string | null; message: string; pgid: number}[] = [];
 	private recoveryTimer: NodeJS.Timeout | null = null;
+	private artifactTimer: NodeJS.Timeout | null = null;
 	private shuttingDown = false;
 	readonly startedAt = now();
 
 	constructor(readonly config: ResolvedConfig) {
+		this.artifacts = new ArtifactStore(config);
+		this.uploads = new ProjectUploads(config);
 		this.store = new JobStore(config.storage.jobsDir);
 		this.registry = new ProjectRegistry(config.storage.projectsStateDir);
 		this.browser = new BrowserManager(config);
@@ -144,7 +159,11 @@ export class Service {
 	async start() {
 		await this.acquireInstanceLock();
 		this.store.load();
+		this.artifacts.load();
 		await this.recover();
+		await this.artifacts.prune();
+		this.artifactTimer = setInterval(() => void this.artifacts.prune().catch(() => undefined), 5 * 60_000);
+		this.artifactTimer.unref();
 		pruneLogs(this.config.storage.logsDir, this.config.logs.maxJobLogs, new Set());
 	}
 
@@ -162,6 +181,7 @@ export class Service {
 	/** Graceful stop: running jobs are stopped and marked `interrupted` (never resumed). */
 	async stop() {
 		this.shuttingDown = true;
+		if (this.artifactTimer) clearInterval(this.artifactTimer);
 		if (this.recoveryTimer) clearInterval(this.recoveryTimer);
 		for (const jobId of this.queue.splice(0)) {
 			this.finishJob(jobId, 'interrupted', {
@@ -298,9 +318,11 @@ export class Service {
 	/** Crash between "file published" and "job recorded": trust only a matching digest. */
 	private async reconcilePublish(job: JobRecord): Promise<Artifact | null> {
 		const pub = job.publishing!;
+		if (pub.kind === 'download') return this.artifacts.recover(job.projectId, pub);
 		let ref: ProjectRef;
 		try {
 			ref = this.parseProject(job.project);
+			await this.assertOutputParentsSafe(ref, pub.output);
 		} catch {
 			return null;
 		}
@@ -332,7 +354,16 @@ export class Service {
 	// ---------------------------------------------------------------- helpers
 
 	private parseProject(project: unknown): ProjectRef {
+		if (typeof project === 'string' && project.startsWith('upload:')) return this.uploads.resolve(project);
 		return parseProjectPath(project, {allowedRoots: this.config.allowedRoots, homeDir: this.config.homeDir});
+	}
+	async deleteUpload(project: string) {
+		const ref = this.uploads.resolve(project);
+		if (this.isProjectBusy(ref.projectId)) throw new ToolError('PROJECT_BUSY', 'Project has active operations');
+		const id = `delete_${Date.now()}`;
+		this.locks.set(ref.projectId, {kind: 'operation', id, operation: 'delete_upload'});
+		try { return await this.uploads.remove(project); }
+		finally { this.locks.delete(ref.projectId); }
 	}
 
 	private jobLog(jobId: string): JobLog {
@@ -516,9 +547,13 @@ export class Service {
 				},
 				globalRemotionCli: globalCli,
 			},
-			browser: this.browser.status(),
+			browser: {...this.browser.status(), lastRenderGpu: readJsonFile(path.join(this.config.storage.stateDir, 'last-render-gpu.json'))},
+			fileTransfer: fileTransferInfo(this.config),
 			storage: {
 				workingDirectory: '<service-dir>',
+				artifacts: {location: 'artifacts/', authentication: 'none', ...this.config.artifacts},
+				uploadedProjects: {location: `${RUNTIME_DIR_NAME}/data/projects/`, ...this.config.uploads},
+				defaultDelivery: this.config.defaultDelivery,
 				cache: {location: `${RUNTIME_DIR_NAME}/cache/`, ...writable(storage.cacheDir)},
 				data: {location: `${RUNTIME_DIR_NAME}/data/`, ...writable(storage.dataDir)},
 				freeBytes,
@@ -542,35 +577,39 @@ export class Service {
 		frame?: unknown;
 		inputProps?: unknown;
 		output?: unknown;
-	}) {
+	} & Record<string, unknown>) {
 		const ref = this.parseProject(args.project);
 		const entry = parseRelativePath(args.entry, 'entry');
 		await assertProjectOnDisk(ref, this.config.homeDir);
 		await this.assertEntryOnDisk(ref, entry);
-		const params: JobParams = {entry};
+		const params: JobParams = {entry, ...(type === 'prepare' ? {} : parseRenderOptions(type, args))};
 		let outputRel: string | null = null;
 		if (type !== 'prepare') {
+			const delivery = args.delivery ?? this.config.defaultDelivery;
+			if (delivery !== 'download' && delivery !== 'shared') throw new ToolError('INVALID_ARGUMENT', 'delivery must be download or shared');
+			if (delivery === 'download' && args.overwrite !== undefined) throw new ToolError('INVALID_ARGUMENT', 'Download artifacts are immutable; overwrite is a client-side option');
+			if (delivery === 'shared' && ref.project.startsWith('upload:')) throw new ToolError('INVALID_ARGUMENT', 'Uploaded projects use download delivery');
+			params.delivery = delivery;
 			if (typeof args.compositionId !== 'string' || args.compositionId.trim() === '') {
 				throw new ToolError('INVALID_ARGUMENT', 'compositionId is required', {field: 'compositionId'});
 			}
 			params.compositionId = args.compositionId;
 			params.inputProps = this.validateInputProps(args.inputProps);
-			outputRel = parseOutputPath(args.output, type === 'still' ? '.png' : '.mp4');
+			const extension = type === 'render' ? params.codec === 'prores' ? '.mov' : '.mp4' : '.png';
+			outputRel = parseOutputPath(args.output ?? `out/${type === 'render' ? 'video' : type === 'contact' ? 'contact-sheet' : 'still'}${extension}`, extension);
 			params.output = outputRel;
 			if (type === 'still') {
 				const frame = args.frame ?? 0;
-				if (typeof frame !== 'number' || !Number.isInteger(frame) || frame < 0) {
+				if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
 					throw new ToolError('INVALID_ARGUMENT', 'frame must be a non-negative integer', {field: 'frame'});
 				}
 				params.frame = frame;
 			}
-			await this.assertOutputParentsSafe(ref, outputRel);
-			if (await outputExists(ref.absPath, outputRel)) {
-				throw new ToolError('OUTPUT_EXISTS', 'The output file already exists; outputs are never overwritten', {output: outputRel});
-			}
-			const holder = this.outputs.get(this.outputKey(ref.projectId, outputRel));
-			if (holder) {
-				throw new ToolError('OUTPUT_EXISTS', 'Another active job already targets this output', {output: outputRel, jobId: holder});
+			if (delivery === 'shared') {
+				await this.assertOutputParentsSafe(ref, outputRel);
+				await assertOutputTarget(ref.absPath, outputRel, params.overwrite);
+				const holder = this.outputs.get(this.outputKey(ref.projectId, outputRel));
+				if (holder) throw new ToolError('OUTPUT_EXISTS', 'Another active job already targets this output', {output: outputRel, jobId: holder});
 			}
 		}
 		this.registry.register(ref.projectId, ref.project);
@@ -593,7 +632,7 @@ export class Service {
 			publishing: null,
 			warnings: [],
 		});
-		if (outputRel) this.outputs.set(this.outputKey(ref.projectId, outputRel), job.jobId);
+		if (outputRel && params.delivery === 'shared') this.outputs.set(this.outputKey(ref.projectId, outputRel), job.jobId);
 		this.jobLog(job.jobId).append(`Job ${job.jobId} (${type}) accepted for ${ref.project}`);
 		this.queue.push(job.jobId);
 		setImmediate(() => this.pump());
@@ -616,7 +655,7 @@ export class Service {
 	private finishJob(jobId: string, status: JobStatus, patch: Partial<JobRecord>) {
 		const job = this.store.get(jobId);
 		if (!job || isTerminal(job.status)) return;
-		this.store.update(jobId, {...patch, status, finishedAt: now(), process: null});
+		this.store.update(jobId, {...patch, status, finishedAt: now(), process: null, timing: this.timings.get(jobId)?.snapshot(true) ?? job.timing});
 		if (job.params.output) {
 			const key = this.outputKey(job.projectId, job.params.output);
 			if (this.outputs.get(key) === jobId) this.outputs.delete(key);
@@ -629,6 +668,8 @@ export class Service {
 		let resolveDone!: () => void;
 		const state: RunState = {abort, committing: false, committed: false, done: new Promise((r) => (resolveDone = r)), reason: null};
 		this.running.set(job.jobId, state);
+		const timing = new JobTiming();
+		this.timings.set(job.jobId, timing);
 		this.store.update(job.jobId, {status: 'running', startedAt: now(), phase: 'snapshot', progress: {phase: 'snapshot', ratio: 0}});
 		let log = this.jobLog(job.jobId);
 		const ref = this.parseProject(job.project);
@@ -643,7 +684,8 @@ export class Service {
 				const persist = phaseChanged || Date.now() - last > PROGRESS_PERSIST_MS;
 				if (persist) this.lastPersist.set(job.jobId, Date.now());
 				if (phaseChanged) log.append(`--- phase: ${phase}`);
-				this.store.update(job.jobId, {phase, progress: {phase, ...p}}, {persist});
+				timing.update(phase, p);
+				this.store.update(job.jobId, {phase, progress: {phase, ...p}, timing: timing.snapshot()}, {persist});
 			},
 			trackProcess: (r) => {
 				const current = this.store.get(job.jobId);
@@ -664,7 +706,7 @@ export class Service {
 				return {result, artifact: null};
 			}
 			const artifact = await this.runRender(job, ref, tmp, ctx, state);
-			return {result: null, artifact};
+			return {result: this.store.get(job.jobId)?.result ?? null, artifact};
 		};
 
 		void run()
@@ -710,6 +752,7 @@ export class Service {
 				await removeTreeQuiet(tmp);
 				this.running.delete(job.jobId);
 				this.lastPersist.delete(job.jobId);
+				this.timings.delete(job.jobId);
 				if (this.locks.get(job.projectId)?.id === job.jobId) this.locks.delete(job.projectId);
 				resolveDone();
 				pruneLogs(this.config.storage.logsDir, this.config.logs.maxJobLogs, new Set([...this.running.keys(), ...this.queue]));
@@ -782,20 +825,44 @@ export class Service {
 		const renderDir = path.join(tmp, 'render');
 		await fsp.mkdir(renderDir, {recursive: true});
 		const propsFile = await writePropsFile(tmp, params.inputProps ?? {});
-		const outFile = path.join(renderDir, job.type === 'still' ? 'still.png' : 'video.mp4');
+		const outFile = path.join(renderDir, job.type === 'render' ? params.codec === 'prores' ? 'video.mov' : 'video.mp4' : 'still.png');
+		const instrument = await instrumentBrowser(tmp, browserExecutable, toolchain, params.gl);
+		let composition: CompositionInfo | undefined;
+		if (job.type === 'render' && (params.frameRange || params.scale !== undefined)) {
+			ctx.progress('render', {step: 'metadata'});
+			const comps = await listCompositions({ws: ready.workspace, serveUrl: bundleDir, inputProps: params.inputProps ?? {}, browserExecutable, toolchain, ctx, timeoutMs: this.config.timeouts.compositionsMs, gl: params.gl});
+			composition = comps.find(c => c.id === params.compositionId);
+			if (!composition) throw new ToolError('COMPOSITION_NOT_FOUND', 'The requested composition does not exist');
+			if (params.frameRange && params.frameRange[1] >= composition.durationInFrames) throw new ToolError('FRAME_OUT_OF_RANGE', 'frameRange exceeds the resolved composition duration', {frameRange: params.frameRange, durationInFrames: composition.durationInFrames});
+			if (params.scale !== undefined) {
+				const width = composition.width * params.scale;
+				const height = composition.height * params.scale;
+				if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || ((params.pixelFormat ?? 'yuv420p').includes('420') && (width % 2 !== 0 || height % 2 !== 0)) || ((params.pixelFormat ?? '').includes('422') && width % 2 !== 0)) {
+					throw new ToolError('INVALID_ARGUMENT', 'scale produces dimensions incompatible with the selected pixel format', {width, height});
+				}
+			}
+		}
 		const common = {
 			ws: ready.workspace,
 			serveUrl: bundleDir,
 			compositionId: params.compositionId!,
 			outFile,
 			propsFile,
-			browserExecutable,
+			browserExecutable: instrument.browserExecutable,
+			env: instrument.env,
+			options: params,
 			toolchain,
 			config: this.config,
 			ctx,
 		};
 		if (job.type === 'still') {
 			await renderStill({...common, frame: params.frame ?? 0});
+		} else if (job.type === 'contact') {
+			const framesDir = path.join(tmp, 'frames');
+			const meta = await renderContact({...common, options: params as ContactOptions, inputProps: params.inputProps ?? {}, outDir: framesDir});
+			ctx.progress('verify', {step: 'assemble', ratio: 0});
+			const cells = await assembleContact({dir: framesDir, output: outFile, frames: params.frames!, columns: params.columns ?? 3, fps: meta.fps});
+			this.store.update(job.jobId, {result: {cells}});
 		} else {
 			await renderVideo(common);
 		}
@@ -804,14 +871,33 @@ export class Service {
 		}
 
 		ctx.progress('verify', {ratio: 0});
-		const media =
-			job.type === 'still'
-				? await verifyPng(outFile)
-				: await verifyMp4({file: outFile, ws: ready.workspace, toolchain, config: this.config, ctx});
-		ctx.log(`Verified ${job.type === 'still' ? 'PNG' : 'MP4'}: ${JSON.stringify(media)}`);
+		const media = job.type !== 'render'
+			? await verifyPng(outFile)
+			: await verifyMp4({file: outFile, ws: ready.workspace, toolchain, config: this.config, ctx, expected: {
+				codec: params.codec ?? 'h264', pixelFormat: params.pixelFormat,
+				proResProfile: params.codec === 'prores' ? params.proResProfile : undefined,
+				...(params.frameRange ? {frames: params.frameRange[1] - params.frameRange[0] + 1} : {}),
+				...(params.scale !== undefined && composition ? {width: composition.width * params.scale, height: composition.height * params.scale} : {}),
+			}});
+		const gpu = JSON.parse(ctx.redact(JSON.stringify(await instrument.read())));
+		const {inputProps: _props, ...requestedOptions} = params;
+		this.store.update(job.jobId, {result: {...this.store.get(job.jobId)?.result, projectVersion: snapshot.digest, requestedOptions, gpu}});
+		writeJsonAtomic(path.join(this.config.storage.stateDir, 'last-render-gpu.json'), {jobId: job.jobId, project: job.project, ...gpu});
+		ctx.log(`Verified ${media.format.toUpperCase()}: ${JSON.stringify(media)}`);
 		ctx.progress('verify', {ratio: 1});
 		if (ctx.signal.aborted) throw new ToolError('JOB_CANCELLED', 'Cancelled');
 
+		if (params.delivery === 'download') {
+			ctx.progress('publish', {step: 'store', ratio: 0});
+			const artifact = await this.artifacts.commit({jobId: job.jobId, projectId: job.projectId, output: params.output!, source: outFile, media,
+				record: rec => this.store.update(job.jobId, {publishing: rec}),
+				beforeCommit: () => { if (ctx.signal.aborted) throw new ToolError('JOB_CANCELLED', 'Cancelled before artifact commit'); state.committing = true; },
+			});
+			state.committed = true;
+			ctx.progress('publish', {step: 'stored', ratio: 1});
+			ctx.log(`Stored ${artifact.downloadPath} (${artifact.bytes} bytes, sha256 ${artifact.sha256})`);
+			return artifact;
+		}
 		const artifact = await publishArtifact({
 			jobId: job.jobId,
 			projectAbs: ref.absPath,
@@ -819,6 +905,7 @@ export class Service {
 			outputRel: params.output!,
 			sourceFile: outFile,
 			media,
+			overwrite: params.overwrite,
 			ctx,
 			recordPublishing: (rec) => this.store.update(job.jobId, {publishing: rec}),
 			beforeCommit: () => {
@@ -832,14 +919,28 @@ export class Service {
 		return artifact;
 	}
 
-	getJob(jobId: unknown, logCursor?: number, maxLogBytes?: number) {
+	getJob(jobId: unknown, logCursor?: number, maxLogBytes?: number, view?: 'summary' | 'details') {
 		if (typeof jobId !== 'string') throw new ToolError('INVALID_ARGUMENT', 'jobId is required');
 		const job = this.store.get(jobId);
 		if (!job) throw new ToolError('JOB_NOT_FOUND', 'No job with this ID', {jobId});
-		const log = this.jobLog(jobId).read(logCursor ?? 0, Math.min(maxLogBytes ?? 64 * 1024, 256 * 1024));
+		if (view !== undefined && view !== 'summary' && view !== 'details') throw new ToolError('INVALID_ARGUMENT', 'Unknown job view');
+		if (view === 'summary' && (logCursor !== undefined || maxLogBytes !== undefined)) throw new ToolError('INVALID_ARGUMENT', 'summary view cannot be combined with log parameters');
+		const summary = view === 'summary' || (view === undefined && logCursor === undefined && maxLogBytes === undefined);
+		const log = this.jobLog(jobId).read(summary ? Number.MAX_SAFE_INTEGER : logCursor ?? 0, summary ? 1 : maxLogBytes ?? 8192);
 		const queuePosition = job.status === 'queued' ? this.queue.indexOf(jobId) + 1 || null : null;
 		const {inputProps: _inputProps, ...params} = job.params;
-		return {
+		const result = summary && job.result ? Object.fromEntries(Object.entries(job.result).filter(([k]) => ['environmentKey', 'projectVersion', 'dependenciesReused', 'runtime', 'browser', 'gpu'].includes(k))) : job.result;
+		if (summary && result?.gpu && typeof result.gpu === 'object') {
+			result.gpu = Object.fromEntries(Object.entries(result.gpu).filter(([k]) => ['source', 'renderer', 'acceleration', 'glRequested', 'reason'].includes(k)));
+		}
+		const diagnostics = job.error?.details.diagnostics;
+		const errorLines = Array.isArray(diagnostics) && diagnostics.length ? diagnostics : job.error?.details.log;
+		const error = summary && job.error ? {code: job.error.code, message: boundedText(job.error.message, 512), details: {
+			phase: job.error.details.phase,
+			...(typeof job.error.details.hint === 'string' ? {hint: boundedText(job.error.details.hint, 512)} : {}),
+			diagnostics: boundedText((Array.isArray(errorLines) ? errorLines : []).filter(v => typeof v === 'string' && !/^\s*at\s/.test(v)).slice(-5).join('\n'), 2048).split('\n').filter(Boolean),
+		}} : job.error;
+		const response = {
 			jobId: job.jobId,
 			type: job.type,
 			project: job.project,
@@ -852,12 +953,34 @@ export class Service {
 			startedAt: job.startedAt,
 			finishedAt: job.finishedAt,
 			cancelRequested: job.cancelRequested,
-			result: job.result,
+			result,
 			artifact: job.artifact,
-			error: job.error,
-			warnings: job.warnings,
+			error,
+			warnings: summary ? job.warnings.slice(-5).map(v => boundedText(v, 256)) : job.warnings,
 			log,
+			view: summary ? 'summary' : 'details',
+			updatedAt: job.updatedAt,
+			revision: job.revision ?? 0,
+			timing: isTerminal(job.status) ? job.timing ? {...job.timing, renderFps: null, frameEtaSeconds: null} : null : this.timings.get(job.jobId)?.snapshot() ?? null,
 		};
+		if (summary && Buffer.byteLength(JSON.stringify(response, null, 2)) > 8192) {
+			response.result = null;
+			response.params = {entry: job.params.entry};
+			response.warnings = ['Summary shortened; use view:details for full metadata'];
+		}
+		return response;
+	}
+
+	async queryJob(a: JobQuery, signal?: AbortSignal) {
+		const initial = this.getJob(a.jobId, a.logCursor, a.maxLogBytes, a.view);
+		const waitMs = a.waitMs ?? 0;
+		if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 20_000 || (a.sinceRevision !== undefined && (!Number.isSafeInteger(a.sinceRevision) || a.sinceRevision < 0))) throw new ToolError('INVALID_ARGUMENT', 'waitMs must be 0..20000 and sinceRevision must be a non-negative safe integer');
+		const deadline = performance.now() + waitMs;
+		const revision = a.sinceRevision ?? initial.revision;
+		while (!signal?.aborted && !isTerminal(this.store.get(a.jobId)!.status) && (this.store.get(a.jobId)!.revision ?? 0) === revision && performance.now() < deadline) {
+			await delay(Math.max(1, Math.min(100, deadline - performance.now())), undefined, {signal}).catch(() => undefined);
+		}
+		return this.getJob(a.jobId, a.logCursor, a.maxLogBytes, a.view);
 	}
 
 	async cancelJob(jobId: unknown) {
@@ -889,10 +1012,13 @@ export class Service {
 	}
 
 	/** Short synchronous operation holding the project lock (list_compositions). */
-	async listCompositions(args: {project: unknown; entry: unknown; inputProps?: unknown}): Promise<{project: string; projectVersion: string; compositions: CompositionInfo[]}> {
+	async listCompositions(args: {project: unknown; entry: unknown; inputProps?: unknown; gl?: unknown}): Promise<{project: string; projectVersion: string; compositions: CompositionInfo[]}> {
 		const ref = this.parseProject(args.project);
 		const entry = parseRelativePath(args.entry, 'entry');
 		const inputProps = this.validateInputProps(args.inputProps);
+		const parsedGl = glSchema.optional().safeParse(args.gl);
+		if (!parsedGl.success) throw new ToolError('INVALID_ARGUMENT', 'Unsupported gl renderer');
+		const gl = parsedGl.data;
 		await assertProjectOnDisk(ref, this.config.homeDir);
 		await this.assertEntryOnDisk(ref, entry);
 		this.registry.register(ref.projectId, ref.project);
@@ -957,6 +1083,7 @@ export class Service {
 				ws: ready.workspace,
 				serveUrl: bundleDir,
 				inputProps,
+				gl,
 				browserExecutable,
 				toolchain,
 				ctx,

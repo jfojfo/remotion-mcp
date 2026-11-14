@@ -58,6 +58,16 @@ describe('F11 still preview', () => {
 		expect(sha256(path.join(outDir, 'title-short.png'))).not.toBe(sha256(path.join(outDir, 'title-long.png')));
 	});
 
+	it('F11: per-call scale and swangle apply to the actual still browser', async () => {
+		const job = await still({frame: 45, output: 'out/scaled.png', scale: 0.5, gl: 'swangle'});
+		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		const png = PNG.sync.read(fs.readFileSync(path.join(outDir, 'scaled.png')), {checkCRC: true});
+		expect([png.width, png.height]).toEqual([320, 180]);
+		expect(near(pixel(png, 35, 35), [0, 0, 255])).toBe(true);
+		expect(job.result.gpu).toMatchObject({source: 'render-process', glRequested: 'swangle', acceleration: 'software'});
+		expect(job.result.gpu.renderer).toMatch(/SwiftShader/i);
+	});
+
 	it('F11: unknown composition fails and produces no artifact', async () => {
 		const job = await still({compositionId: 'DoesNotExist', output: 'out/missing-comp.png'});
 		expect(job.status).toBe('failed');

@@ -1,0 +1,76 @@
+import type {ResolvedConfig} from './config.js';
+import {snapshotExclusions} from './snapshot.js';
+
+/** Client-facing HTTP contract. Never includes credentials or server filesystem paths. */
+export const fileTransferInfo = (config: ResolvedConfig) => ({
+	transport: 'http' as const,
+	fileBytesInMcp: false as const,
+	baseUrl: 'Use the client-facing MCP endpoint with its trailing /mcp removed (and query/fragment removed). Keep any reverse-proxy prefix. Append the routes below to this base; do not replace the prefix or use a Mac-local address.',
+	baseUrlExample: {mcp: 'https://render.example/proxy/mcp', httpBase: 'https://render.example/proxy', upload: 'https://render.example/proxy/projects?name=demo'},
+	upload: {
+		method: 'POST',
+		path: '/projects',
+		query: {name: {required: true, type: 'string', minLength: 1, maxLength: 100, description: 'Project name; URL-encode the value. No slash, backslash or control characters. Reuse the same name for subsequent revisions.'}},
+		headers: {'Content-Type': 'application/gzip'},
+		authentication: {required: false, scheme: 'none', description: 'Public upload: no Authorization, cookie or signed URL. Do not extract or send MCP credentials for uploads.'},
+		browserOrigin: 'Requests carrying Origin still require an origin allowed by the service. Non-browser HTTP clients normally omit Origin.',
+		body: {
+			format: 'Raw gzip-compressed tar archive bytes; not multipart/form-data, JSON or base64.',
+			root: 'package.json and package-lock.json must be at archive root, alongside source, configuration and assets (e.g. src/ and public/). No enclosing project-name directory. Include every file needed to render.',
+			allowedEntries: ['regular files', 'directories'],
+			rejectedEntries: ['symbolic links', 'hard links', 'absolute or traversal paths', 'duplicate or case-colliding paths', 'excluded files and directories'],
+			excludeBeforePacking: snapshotExclusions(),
+			dependencies: 'Self-contained npm project with package-lock.json. No workspaces/link/portal dependencies or local dependencies outside the project. Mac dependencies are installed by prepare_project; do not upload node_modules.',
+		},
+		limits: {
+			maxCompressedBytes: config.snapshot.maxBytes,
+			maxExpandedFileBytes: config.snapshot.maxBytes,
+			maxFiles: config.snapshot.maxFiles,
+			maxArchiveEntries: config.snapshot.maxFiles * 2,
+			maxDecompressedTarBytes: config.snapshot.maxBytes + config.snapshot.maxFiles * 4096,
+			maxStoredBytes: config.uploads.maxStoredBytes,
+			maxConcurrentUploads: 1,
+		},
+		response: {
+			status: 201,
+			contentType: 'application/json',
+			fields: {project: 'Opaque upload:<project-id>/<revision> handle; pass unchanged as project to MCP tools.', projectId: 'Stable identity for this project name.', projectVersion: 'SHA-256 source revision digest.', name: 'Submitted project name.', files: 'Number of source files.', totalBytes: 'Total uncompressed source file bytes.'},
+		},
+		nextStep: 'Call prepare_project with response.project and a project-relative entry (e.g. src/index.ts); poll get_render_job until succeeded before listing compositions or rendering. Uploaded projects require delivery:download.',
+		revisions: 'Same name and content return the same immutable revision. Changed content returns a new revision; prepared dependencies can be reused when unchanged. Uploaded sources have no automatic expiry; delete unused revisions explicitly.',
+	},
+	download: {
+		methods: ['GET', 'HEAD'],
+		path: '/artifacts/<project-id>/<job-id>/<output>',
+		pathSource: 'Use artifact.downloadPath from a succeeded get_render_job result with artifact.kind=download. Treat it as an opaque path; append it to the HTTP base above.',
+		authentication: {required: false, scheme: 'none', description: 'Public read: no Authorization, cookie or signed URL. Do not extract or send MCP credentials for downloads.'},
+		response: {status: 200, body: 'GET streams binary file bytes; HEAD returns headers only.', headers: {'Content-Type': 'Artifact MIME type.', 'Content-Length': 'Response body length in bytes (full artifact for status 200).', 'ETag': 'Quoted artifact SHA-256.', 'Accept-Ranges': 'bytes', 'Content-Disposition': 'Suggested download filename.'}},
+		resume: {headers: {Range: 'bytes=<start>-<end>, bytes=<start>- or bytes=-<suffix-length>; one range only.', 'If-Range': 'Optional ETag from the full file. Exact match gives 206; mismatch or unsupported validator gives full file 200.'}, status: 206, contentRange: 'bytes <start>-<end>/<total>; invalid/unsatisfiable range gives 416. HEAD always returns full-file headers.'},
+		verification: 'After downloading, check local byte count equals artifact.bytes and SHA-256 equals artifact.sha256 before accepting or replacing a local file.',
+		limits: {...config.artifacts},
+		lifecycle: 'Check artifact.expiresAt (UTC). Each render publishes an immutable artifact even when output names match; local overwrite is a client decision. Downloading or cleanup_project does not delete artifacts. Expired artifacts are removed automatically; unknown/removed paths may return 404.',
+	},
+	deleteProject: {
+		method: 'DELETE',
+		path: '/projects/<project-id>/<revision>',
+		pathSource: 'Append /projects/ plus the upload handle with its upload: prefix removed.',
+		headers: {Authorization: 'Bearer <service credential>'},
+		authentication: {required: true, scheme: 'Bearer'},
+		response: {status: 200, body: {project: '<original upload handle>', status: 'deleted'}},
+		effect: 'Deletes only the uploaded source revision. Does not delete artifacts, historical jobs or prepared dependency caches. Use MCP cleanup_project separately for caches. Queued/running project operations block deletion with 409.',
+	},
+	errors: {
+		format: 'Non-success HTTP responses are JSON with error (string code) and optionally message. Use HTTP status first; validation errors may use different domain codes.',
+		statuses: {'400': 'Invalid project name/archive, missing manifest/lock, unsupported dependencies or other validation failure.', '401': 'Missing/invalid Bearer credential on MCP or project deletion; upload POST and artifact GET/HEAD do not require authentication.', '403': 'Origin not allowed on MCP or project routes. Non-browser clients normally omit Origin.', '404': 'Unknown project revision or artifact.', '405': 'Unsupported HTTP method.', '409': 'UPLOAD_BUSY, PROJECT_BUSY or DOWNLOAD_BUSY; retry after active work finishes.', '410': 'ARTIFACT_EXPIRED while an expired record is still present.', '413': 'Compressed/expanded upload exceeds transfer limits (other snapshot validation failures may return 400).', '415': 'Upload requires Content-Type: application/gzip.', '416': 'Invalid or unsatisfiable single byte range.', '503': 'ARTIFACT_UNAVAILABLE; stored file temporarily unavailable.', '507': 'PROJECT_CAPACITY or ARTIFACT_CAPACITY; free capacity before retrying.'},
+	},
+	examples: {
+		variables: 'SERVICE_BASE is the HTTP base derived above. Stage a clean, self-contained project in ./upload-staging using upload.body rules. Upload and download need no credentials. DOWNLOAD_PATH, EXPECTED_BYTES and EXPECTED_SHA256 come from the completed job artifact. SERVICE_TOKEN is needed only for project deletion in the example below.',
+		upload: 'COPYFILE_DISABLE=1 tar -czf ./project.tar.gz -C ./upload-staging .\ncurl -q --fail-with-body --request POST "$SERVICE_BASE/projects?name=demo" --header "Content-Type: application/gzip" --data-binary @./project.tar.gz',
+		prepare: {name: 'prepare_project', arguments: {project: '<upload response.project>', entry: 'src/index.ts'}},
+		poll: {name: 'get_render_job', arguments: {jobId: '<prepare or render jobId>', view: 'summary', waitMs: 20000}},
+		listCompositions: {name: 'list_compositions', arguments: {project: '<upload response.project>', entry: 'src/index.ts'}},
+		render: {name: 'submit_render', arguments: {project: '<upload response.project>', entry: 'src/index.ts', compositionId: '<list_compositions result id>', output: 'out/final.mp4', frameRange: [0, 29], scale: 0.5, crf: 26, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'png', delivery: 'download'}},
+		download: 'curl -q --fail --output ./final.mp4 "$SERVICE_BASE$DOWNLOAD_PATH"\nwc -c < ./final.mp4\n# Linux: sha256sum ./final.mp4; macOS: shasum -a 256 ./final.mp4\n# Compare with EXPECTED_BYTES and EXPECTED_SHA256 from artifact metadata.',
+		deleteProject: 'curl -q --fail-with-body --request DELETE "$SERVICE_BASE/projects/<project-id>/<revision>" --header "Authorization: Bearer $SERVICE_TOKEN"',
+	},
+});

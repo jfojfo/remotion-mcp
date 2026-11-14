@@ -6,10 +6,11 @@ import {ToolError} from './errors.js';
 import {runMediaTool} from './remotion.js';
 import type {Toolchain} from './toolchain.js';
 
-export type PngMetadata = {format: 'png'; width: number; height: number};
+type RenderEvidence = {gpu?: Record<string, unknown>; requestedOptions?: Record<string, unknown>};
+export type PngMetadata = RenderEvidence & {format: 'png'; width: number; height: number; cells?: {frame: number; seconds: number; x: number; y: number; width: number; height: number}[]};
 
-export type Mp4Metadata = {
-	format: 'mp4';
+export type Mp4Metadata = RenderEvidence & {
+	format: 'mp4' | 'mov';
 	container: string;
 	width: number;
 	height: number;
@@ -20,6 +21,15 @@ export type Mp4Metadata = {
 	audioCodec: string | null;
 	audioChannels: number | null;
 	audioSampleRate: number | null;
+	pixelFormat: string | null;
+	colorRange: string | null;
+	colorSpace: string | null;
+	colorPrimaries: string | null;
+	colorTransfer: string | null;
+	bitrate: number | null;
+	profile: string | null;
+	majorBrand: string | null;
+	proResProfile: string | null;
 };
 
 export type MediaMetadata = PngMetadata | Mp4Metadata;
@@ -54,6 +64,14 @@ type ProbeStream = {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	pix_fmt?: string;
+	color_range?: string;
+	color_space?: string;
+	color_primaries?: string;
+	color_transfer?: string;
+	bit_rate?: string;
+	profile?: string;
+	codec_tag_string?: string;
 };
 
 /** ffprobe with frame counting, then a full decode with ffmpeg; both are project-local. */
@@ -63,12 +81,14 @@ export const verifyMp4 = async ({
 	toolchain,
 	config,
 	ctx,
+	expected = {},
 }: {
 	file: string;
 	ws: string;
 	toolchain: Toolchain;
 	config: ResolvedConfig;
 	ctx: OpContext;
+	expected?: {codec?: 'h264' | 'prores'; frames?: number; width?: number; height?: number; fps?: number; pixelFormat?: string; proResProfile?: string};
 }): Promise<Mp4Metadata> => {
 	ctx.progress('verify', {step: 'probe', ratio: 0});
 	const probe = await runMediaTool({
@@ -82,7 +102,7 @@ export const verifyMp4 = async ({
 	if (probe.exitCode !== 0) {
 		throw new ToolError('VERIFY_FAILED', 'ffprobe could not read the rendered MP4', {log: probe.stderr.slice(-20).map(ctx.redact)});
 	}
-	let parsed: {streams?: ProbeStream[]; format?: {format_name?: string; duration?: string}};
+	let parsed: {streams?: ProbeStream[]; format?: {format_name?: string; duration?: string; tags?: {major_brand?: string}}};
 	try {
 		parsed = JSON.parse(probe.stdout);
 	} catch {
@@ -92,16 +112,27 @@ export const verifyMp4 = async ({
 	const video = streams.find((s) => s.codec_type === 'video');
 	const audio = streams.find((s) => s.codec_type === 'audio');
 	const container = parsed.format?.format_name ?? '';
-	if (!container.split(',').includes('mp4')) {
-		throw new ToolError('VERIFY_FAILED', 'Output is not an MP4 container', {container});
+	const codec = expected.codec ?? 'h264';
+	const majorBrand = parsed.format?.tags?.major_brand ?? null;
+	if (!container.split(',').includes(codec === 'prores' ? 'mov' : 'mp4')) {
+		throw new ToolError('VERIFY_FAILED', 'Output has an unexpected container', {container, codec});
 	}
-	if (!video || video.codec_name !== 'h264') {
-		throw new ToolError('VERIFY_FAILED', 'Output has no H.264 video stream', {videoCodec: video?.codec_name ?? null});
+	if (codec === 'prores' && majorBrand !== 'qt  ') throw new ToolError('VERIFY_FAILED', 'ProRes output is not a QuickTime MOV', {majorBrand});
+	if (!video || video.codec_name !== codec) {
+		throw new ToolError('VERIFY_FAILED', 'Output has an unexpected video codec', {expected: codec, videoCodec: video?.codec_name ?? null});
 	}
+	const proResProfile = codec === 'prores' ? ({apco: 'proxy', apcs: 'light', apcn: 'standard', apch: 'hq', ap4h: '4444', ap4x: '4444-xq'} as Record<string, string>)[video.codec_tag_string ?? ''] ?? null : null;
+	if (expected.proResProfile && proResProfile !== expected.proResProfile) throw new ToolError('VERIFY_FAILED', 'ProRes profile differs from the request', {expected: expected.proResProfile, actual: proResProfile});
 	const frames = Number(video.nb_read_frames ?? video.nb_frames ?? 0);
 	if (!Number.isFinite(frames) || frames <= 0) {
 		throw new ToolError('VERIFY_FAILED', 'Video stream contains no decodable frames');
 	}
+	const fps = parseRate(video.avg_frame_rate) || parseRate(video.r_frame_rate);
+	for (const [field, actual] of Object.entries({frames, width: video.width, height: video.height, pixelFormat: video.pix_fmt})) {
+		const value = expected[field as keyof typeof expected];
+		if (value !== undefined && value !== actual) throw new ToolError('VERIFY_FAILED', `Rendered ${field} differs from the request`, {expected: value, actual, ...(field === 'pixelFormat' ? {hint: 'For limited-range H.264 try colorSpace:bt709 with imageFormat:png; JPEG input may retain full range'} : {})});
+	}
+	if (expected.fps !== undefined && Math.abs(fps - expected.fps) > 0.001) throw new ToolError('VERIFY_FAILED', 'Rendered fps differs from composition', {expected: expected.fps, actual: fps});
 
 	ctx.progress('verify', {step: 'decode', ratio: 0.5});
 	const decode = await runMediaTool({
@@ -120,9 +151,8 @@ export const verifyMp4 = async ({
 		});
 	}
 	ctx.progress('verify', {step: 'decode', ratio: 1});
-	const fps = parseRate(video.avg_frame_rate) || parseRate(video.r_frame_rate);
 	return {
-		format: 'mp4',
+		format: codec === 'prores' ? 'mov' : 'mp4',
 		container,
 		width: video.width ?? 0,
 		height: video.height ?? 0,
@@ -133,5 +163,14 @@ export const verifyMp4 = async ({
 		audioCodec: audio?.codec_name ?? null,
 		audioChannels: audio?.channels ?? null,
 		audioSampleRate: audio?.sample_rate ? Number(audio.sample_rate) : null,
+		pixelFormat: video.pix_fmt ?? null,
+		colorRange: video.color_range ?? null,
+		colorSpace: video.color_space ?? null,
+		colorPrimaries: video.color_primaries ?? null,
+		colorTransfer: video.color_transfer ?? null,
+		bitrate: video.bit_rate && Number.isFinite(Number(video.bit_rate)) ? Number(video.bit_rate) : null,
+		profile: video.profile ?? null,
+		majorBrand,
+		proResProfile,
 	};
 };

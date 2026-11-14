@@ -84,19 +84,24 @@ const connect = async () => {
 	return c;
 };
 const call = async (tool, args = {}) => {
+	if (['render_still', 'submit_render', 'render_contact_sheet'].includes(tool)) args = {delivery: 'shared', ...args};
 	const res = await client.callTool({name: tool, arguments: args});
 	const text = res.content.map((c) => c.text).join('\n');
 	return {isError: Boolean(res.isError), data: res.structuredContent ?? JSON.parse(text), text};
 };
 const waitForJob = async (jobId, {onPoll, timeoutMs = 60 * 60_000} = {}) => {
 	const deadline = Date.now() + timeoutMs;
+	let revision;
 	for (;;) {
-		const res = await call('get_render_job', {jobId, maxLogBytes: 1});
+		const res = await call('get_render_job', {jobId, waitMs: 1000, ...(revision === undefined ? {} : {sinceRevision: revision})});
 		assert(!res.isError, `get_render_job failed: ${res.text}`);
+		assert(res.data.view === 'summary' && res.data.log.text === '', 'polling unexpectedly returned logs');
+		revision = res.data.revision;
 		onPoll?.(res.data);
-		if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(res.data.status)) return res.data;
+		if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(res.data.status)) {
+			return (await call('get_render_job', {jobId, view: 'details', maxLogBytes: 1})).data;
+		}
 		assert(Date.now() < deadline, `job ${jobId} did not finish in time`);
-		await sleep(250);
 	}
 };
 const succeeded = (job) => {
@@ -267,6 +272,88 @@ const run = async () => {
 		artifacts.push({path: `${project}/${rel}`, bytes: job.artifact.bytes, sha256: job.artifact.sha256, media});
 		return {submitMs, phases, visibleSizes: [...seenSizes], namesSeenInOut: [...seenNames].sort(), media, linuxCheck};
 	});
+
+	await step('Partial MP4 and ProRes MOV', 'selected frames and codecs decode on Linux', async () => {
+		const results = [];
+		for (const [rel, options, codec] of [
+			['out/f21-partial.mp4', {frameRange: [35, 44], scale: 0.5, crf: 28, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'png'}, 'h264'],
+			['out/f21-master.mov', {codec: 'prores', proResProfile: 'hq', frameRange: [35, 44], scale: 0.5}, 'prores'],
+		]) {
+			const sub = await call('submit_render', {project, entry: 'src/index.ts', compositionId: 'Basic', output: rel, ...options});
+			assert(!sub.isError, sub.text);
+			const job = succeeded(await waitForJob(sub.data.jobId));
+			const file = path.join(projectAbs, rel);
+			assert(sha256(file) === job.artifact.sha256, 'cross-host digest mismatch');
+			assert(job.artifact.media.frames === 10 && job.artifact.media.width === 320 && job.artifact.media.height === 180, 'range/scale mismatch');
+			if (linux.ffprobe) {
+				const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-show_streams', '-of', 'json', file], {encoding: 'utf8'}));
+				assert(probe.streams.some(s => s.codec_name === codec && s.nb_read_frames === '10'), 'Linux codec/frame check failed');
+			}
+			if (linux.ffmpeg) execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-i', file, '-f', 'null', '-'], {stdio: ['ignore', 'pipe', 'pipe']});
+			artifacts.push({path: `${project}/${rel}`, ...job.artifact});
+			results.push({output: rel, media: job.artifact.media, timing: job.timing});
+		}
+		return results;
+	});
+
+	await step('Contact sheet and actual browser GPU report', 'caller order visible on Linux, actual process evidence', async () => {
+		const rel = 'out/f21-sheet.png';
+		const sub = await call('render_contact_sheet', {project, entry: 'src/index.ts', compositionId: 'Basic', frames: [45, 10], columns: 2, scale: 0.25, gl: 'swangle', output: rel});
+		assert(!sub.isError, sub.text);
+		const job = succeeded(await waitForJob(sub.data.jobId));
+		const file = path.join(projectAbs, rel);
+		assert(sha256(file) === job.artifact.sha256, 'sheet digest mismatch');
+		const png = PNG.sync.read(fs.readFileSync(file), {checkCRC: true});
+		assert(png.width === 320 && png.height === 114, 'sheet dimensions mismatch');
+		assert(near(pixel(png, 17, 41), [0, 0, 255]) && near(pixel(png, 177, 41), [255, 0, 0]), 'sheet frame order mismatch');
+		assert(job.result.gpu.source === 'render-process' && job.result.gpu.acceleration === 'software', 'actual swangle evidence missing');
+		artifacts.push({path: `${project}/${rel}`, ...job.artifact});
+		return {cells: job.result.cells, gpu: job.result.gpu};
+	});
+
+	try {
+		await step('Overwrite visibility across the share', 'only the complete old/new file is observed, failures preserve it', async () => {
+			const rel = 'out/f21-replace.png';
+			const file = path.join(projectAbs, rel);
+			fs.writeFileSync(file, 'previous artifact');
+			const oldHash = sha256(file);
+			const sub = await call('render_still', {project, entry: 'src/index.ts', compositionId: 'Basic', frame: 45, output: rel, overwrite: true});
+			assert(!sub.isError, sub.text);
+			const observed = new Set([oldHash]);
+			const transitions = [];
+			const observe = () => {
+				let value;
+				try { value = sha256(file); } catch (err) { value = `error:${err.code ?? err.message}`; }
+				observed.add(value);
+				if (transitions.at(-1)?.value !== value) transitions.push({at: new Date().toISOString(), value});
+			};
+			observe();
+			const watcher = setInterval(observe, 10);
+			let job;
+			try { job = succeeded(await waitForJob(sub.data.jobId)); } finally { clearInterval(watcher); }
+			observe();
+			const visibleAtSuccess = transitions.at(-1).value;
+			const visibility = {jobId: job.jobId, oldHash, newHash: job.artifact.sha256, visibleAtSuccess, observed: [...observed], transitions};
+			fs.mkdirSync(runDir, {recursive: true});
+			fs.writeFileSync(path.join(runDir, 'overwrite-visibility.json'), JSON.stringify(visibility, null, 2) + '\n');
+			artifacts.push({path: `${project}/${rel}`, ...job.artifact});
+			// Check failure preservation independently even when this share fails visibility.
+			const bad = await call('render_still', {project, entry: 'src/index.ts', compositionId: 'DoesNotExist', output: rel, overwrite: true});
+			assert(!bad.isError, bad.text);
+			assert((await waitForJob(bad.data.jobId)).status === 'failed', 'missing composition did not fail');
+			visibility.failedReplacementJobId = bad.data.jobId;
+			visibility.preservedAfterFailure = sha256(file) === job.artifact.sha256;
+			fs.writeFileSync(path.join(runDir, 'overwrite-visibility.json'), JSON.stringify(visibility, null, 2) + '\n');
+			assert(visibility.preservedAfterFailure, 'failed replacement damaged previous artifact');
+			assert([...observed].every(hash => hash === oldHash || hash === job.artifact.sha256), `partial/missing output observed during overwrite: ${JSON.stringify(visibility)}`);
+			assert(visibleAtSuccess === job.artifact.sha256, 'new artifact not visible after success');
+			return visibility;
+		});
+	} catch {
+		// Preserve the failed step and failing exit status while completing the independent
+		// cleanup/re-prepare checks. Never suppress an overwrite visibility failure.
+		failed = true;
+	}
 
 	const before = artifacts.map((a) => ({...a}));
 	await step('cleanup_project', 'cleaned, reclaimedBytes > 0; shared artifacts unchanged', async () => {

@@ -33,7 +33,7 @@ describe('F01 service configuration', () => {
 
 		const server = await startServer(sb);
 		cleanups.push(() => server.stop());
-		expect(fs.readdirSync(sb.serviceDir)).toEqual(['.remotion-mcp']);
+		expect(fs.readdirSync(sb.serviceDir).sort()).toEqual(['.remotion-mcp', 'artifacts']);
 		const runtime = path.join(sb.serviceDir, '.remotion-mcp');
 		for (const sub of ['cache/projects', 'cache/browsers', 'data/state', 'data/logs', 'data/config.json']) {
 			expect(fs.existsSync(path.join(runtime, sub)), sub).toBe(true);
@@ -190,6 +190,10 @@ describe('F01 service configuration', () => {
 		const info = await call(client, 'get_server_info');
 		expect(info.isError).toBe(false);
 		expect(info.data.server.name).toBe('remotion-mcp');
+		const localInput = path.join(sb.root, 'relative-client-input');
+		copyFixture('basic', localInput);
+		const uploaded = JSON.parse(execFileSync(path.join(install, 'remotion-mcp-client'), ['upload', '.', '--name=relative-client-input'], {cwd: localInput, env: {...env, REMOTION_MCP_URL: first.url, REMOTION_MCP_TOKEN: TEST_TOKEN}, encoding: 'utf8'}));
+		expect(uploaded.project).toMatch(/^upload:/);
 		await client.close();
 		await first.stop();
 		expect(first.output()).not.toContain(TEST_TOKEN);
@@ -201,7 +205,7 @@ describe('F01 service configuration', () => {
 		expect(fs.readFileSync(path.join(install, 'config.json'), 'utf8')).toBe(configBefore);
 		expect(fs.readFileSync(path.join(install, 'token'), 'utf8')).toBe(TEST_TOKEN);
 		expect(treeListing(path.join(install, '.remotion-mcp'))).toEqual(before);
-		expect(fs.readdirSync(install).sort()).toEqual(['.remotion-mcp', 'app', 'config.example.json', 'config.json', 'remotion-mcp', 'token']);
+		expect(fs.readdirSync(install).sort()).toEqual(['.remotion-mcp', 'app', 'artifacts', 'config.example.json', 'config.json', 'remotion-mcp', 'remotion-mcp-client', 'token']);
 
 		const second = await start();
 		await second.stop();

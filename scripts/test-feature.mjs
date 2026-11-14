@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Feature test entry point: `npm run test:feature -- F04` (or `F10-F14`, `F04,F06`, nothing = F01–F20).
+ * Feature test entry point: `npm run test:feature -- F04` (or `F10-F14`, `F04,F06`, nothing = all automated features).
  *
  * Runs the selected tests/features/Fxx-*.test.ts with vitest against the built server and
  * writes docs/verification/<run-id>/{feature-results.json, environment.json,
@@ -51,7 +51,7 @@ try {
 }
 const notAutomated = selected.filter((id) => !testFiles.has(id));
 for (const id of notAutomated) {
-	const hint = id === 'F21' ? 'run `npm run test:e2e` on the Linux agent against the Mac service' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
+	const hint = id === 'F21' ? 'run `npm run test:e2e:http` on the Linux agent against the Mac service' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
 	console.warn(`${id} has no feature test (${hint}); it is recorded as not_run.`);
 }
 const runIds = selected.filter((id) => testFiles.has(id));

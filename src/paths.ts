@@ -17,7 +17,7 @@ export type ProjectRef = {
 };
 
 const badSegment = (s: string) =>
-	s === '' || s === '.' || s === '..' || s.includes('\0') || s.includes('\\');
+	s === '' || s === '.' || s === '..' || /[\x00-\x1f\x7f]/.test(s) || s.includes('\\');
 
 /**
  * Stable ID derived only from the canonical Home-relative path, so Linux and Mac
@@ -81,7 +81,7 @@ export const assertProjectOnDisk = async (ref: ProjectRef, homeDir: string) => {
 			reason: isNodeError(err) ? err.code : 'unknown',
 		});
 	}
-	const rootAbs = homeRelativeToAbsolute(ref.root, homeDir);
+	const rootAbs = path.isAbsolute(ref.root) ? ref.root : homeRelativeToAbsolute(ref.root, homeDir);
 	let realRoot = rootAbs;
 	try {
 		realRoot = await fsp.realpath(rootAbs);
@@ -115,7 +115,7 @@ export const parseRelativePath = (input: unknown, field: string): string => {
 	return segments.join('/').normalize('NFC');
 };
 
-export const parseOutputPath = (input: unknown, extension: '.mp4' | '.png'): string => {
+export const parseOutputPath = (input: unknown, extension: '.mp4' | '.png' | '.mov'): string => {
 	let rel: string;
 	try {
 		rel = parseRelativePath(input, 'output');

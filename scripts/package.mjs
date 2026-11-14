@@ -5,11 +5,13 @@
  *   npm run package -- --out=~/work/tools/remotion-mcp
  *
  *   <out>/remotion-mcp          launcher (run this; launchd points here)
+ *   <out>/remotion-mcp-client   upload/download client (preserves caller cwd)
  *   <out>/app/                  dist/, helpers/, package.json, production node_modules
  *   <out>/config.example.json   reference configuration
  *   <out>/config.json           yours: created by you, never touched by this script
  *   <out>/token                 yours: Bearer token (chmod 600), never touched
  *   <out>/.remotion-mcp/        runtime data created by the service, never touched
+ *   <out>/artifacts/           verified downloadable files, never touched
  *
  * Re-running upgrades in place: only app/, the launcher and config.example.json are
  * replaced. Restart the service afterwards. The service needs Node >= 22 on PATH (or
@@ -92,6 +94,9 @@ fs.rmSync(previous, {recursive: true, force: true});
 
 fs.writeFileSync(launcherPath, LAUNCHER, {mode: 0o755});
 fs.chmodSync(launcherPath, 0o755);
+const clientLauncher = path.join(out, 'remotion-mcp-client');
+fs.writeFileSync(clientLauncher, LAUNCHER.replace('cd "$home"\nexport REMOTION_MCP_HOME="$home"\n', '').replace('/dist/index.js', '/dist/client.js'), {mode: 0o755});
+fs.chmodSync(clientLauncher, 0o755);
 const example = JSON.parse(fs.readFileSync(path.join(REPO, 'docs', 'config.example.json'), 'utf8'));
 delete example.tokenFile;
 example.comment =

@@ -58,6 +58,45 @@ describe('F17 safe delivery to the shared directory', () => {
 		expect(fs.readFileSync(path.join(outDir, 'exists.png'), 'utf8')).toBe('keep me');
 	});
 
+	it('F17: explicit overwrite replaces a verified PNG, failures and cancellation keep the old file', async () => {
+		fs.mkdirSync(outDir, {recursive: true});
+		const target = path.join(outDir, 'replace.png');
+		fs.writeFileSync(target, 'previous artifact');
+		const render = async (compositionId: string, extra = {}) => {
+			const sub = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId, output: 'out/replace.png', overwrite: true, ...extra});
+			expect(sub.isError, sub.text).toBe(false);
+			return sub.data.jobId;
+		};
+		const bad = await render('Missing');
+		expect((await waitForJob(ctx.client, bad)).job.status).toBe('failed');
+		expect(fs.readFileSync(target, 'utf8')).toBe('previous artifact');
+		const cancelled = await render('Basic');
+		await call(ctx.client, 'cancel_render_job', {jobId: cancelled});
+		expect((await waitForJob(ctx.client, cancelled)).job.status).toBe('cancelled');
+		expect(fs.readFileSync(target, 'utf8')).toBe('previous artifact');
+		const good = await render('Basic');
+		const {job} = await waitForJob(ctx.client, good);
+		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		expect(sha256(target)).toBe(job.artifact.sha256);
+		expect(leftovers()).toEqual([]);
+	});
+
+	it('F17: overwrite cannot target links/directories or bypass an active output reservation', async () => {
+		const elsewhere = path.join(ctx.sandbox.root, 'preserve-target');
+		fs.writeFileSync(elsewhere, 'keep');
+		fs.symlinkSync(elsewhere, path.join(outDir, 'replace-link.png'));
+		fs.mkdirSync(path.join(outDir, 'replace-dir.png'));
+		for (const output of ['out/replace-link.png', 'out/replace-dir.png']) {
+			const res = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output, overwrite: true});
+			expect(res.data.error.code).toBe('OUTPUT_PATH_INVALID');
+		}
+		const first = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/reserved.png', overwrite: true});
+		const second = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/reserved.png', overwrite: true});
+		expect(second.data.error.code).toBe('OUTPUT_EXISTS');
+		await call(ctx.client, 'cancel_render_job', {jobId: first.data.jobId});
+		expect(fs.readFileSync(elsewhere, 'utf8')).toBe('keep');
+	});
+
 	it('F17: a file that appears during rendering is never overwritten', async () => {
 		const sub = await submit('out/race.mp4');
 		await waitForJob(ctx.client, sub.data.jobId, {until: (j) => j.phase === 'render'});

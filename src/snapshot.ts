@@ -27,13 +27,20 @@ const IGNORED_ANYWHERE = new Set([
 /** Ignored only at the project root: previous deliverables and build output. */
 const IGNORED_AT_ROOT = new Set(['out', 'build', 'dist', '.npm', '.idea', '.vscode']);
 
-const isIgnored = (rel: string, name: string) => {
+export const isIgnored = (rel: string, name: string) => {
 	if (IGNORED_ANYWHERE.has(name)) return true;
 	// AppleDouble resource forks created on SMB/exFAT shares.
 	if (name.startsWith('._')) return true;
 	if (!rel.includes('/') && IGNORED_AT_ROOT.has(name)) return true;
 	return false;
 };
+
+/** The HTTP upload contract uses the same exclusion rules as snapshots. */
+export const snapshotExclusions = () => ({
+	anyDepth: [...IGNORED_ANYWHERE],
+	projectRoot: [...IGNORED_AT_ROOT],
+	filenamePrefixes: ['._'],
+});
 
 export type SnapshotFile = {path: string; size: number; sha256: string};
 

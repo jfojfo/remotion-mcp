@@ -2,7 +2,9 @@
   "comment": "Source-checkout runs read <cwd>/.remotion-mcp/data/config.json. Installed releases (npm run package) ship this as config.example.json without tokenFile: they read config.json and token next to the launcher. The token itself never goes here (chmod 600 on the token file).",
   "host": "127.0.0.1",
   "port": 9005,
-  "allowedRoots": ["~/work/project"],
+  "allowedRoots": [
+    "~/work/project"
+  ],
   "allowedOrigins": [],
   "tokenFile": "~/.config/remotion-mcp/token",
   "node": "",
@@ -19,6 +21,21 @@
     "renderMs": 3600000,
     "verifyMs": 600000
   },
-  "logs": {"maxBytesPerJob": 1048576, "maxJobLogs": 200},
-  "snapshot": {"maxFiles": 20000, "maxBytes": 2147483648}
+  "logs": {
+    "maxBytesPerJob": 1048576,
+    "maxJobLogs": 200
+  },
+  "snapshot": {
+    "maxFiles": 20000,
+    "maxBytes": 2147483648
+  },
+  "defaultDelivery": "download",
+  "artifacts": {
+    "retentionHours": 168,
+    "maxBytes": 21474836480,
+    "maxConcurrentDownloads": 4
+  },
+  "uploads": {
+    "maxStoredBytes": 21474836480
+  }
 }

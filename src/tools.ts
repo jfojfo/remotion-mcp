@@ -2,7 +2,8 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {toErrorPayload} from './errors.js';
-import type {Service} from './service.js';
+import type {Service, JobQuery} from './service.js';
+import {previewFields, videoFields, contactFields, glSchema} from './render-options.js';
 import {SERVER_NAME, SERVER_VERSION} from './version.js';
 
 export const TOOL_NAMES = [
@@ -10,6 +11,7 @@ export const TOOL_NAMES = [
 	'prepare_project',
 	'list_compositions',
 	'render_still',
+	'render_contact_sheet',
 	'submit_render',
 	'get_render_job',
 	'cancel_render_job',
@@ -19,7 +21,7 @@ export const TOOL_NAMES = [
 const project = z
 	.string()
 	.min(3)
-	.describe('Home-relative shared project path, e.g. "~/work/project/demo". Resolved against the Mac account\'s Home.');
+	.describe('Immutable uploaded project handle returned by HTTP POST /projects or the client upload command (upload:<id>/<revision>). Call get_server_info and read fileTransfer for upload/download routes, authentication, archive requirements, limits and examples. Also accepts a legacy Home-relative shared project path, e.g. "~/work/project/demo"; only legacy paths are resolved against the Mac account\'s Home.');
 const entry = z.string().min(1).describe('Entry file relative to the project root, e.g. "src/index.ts".');
 const inputProps = z
 	.record(z.string(), z.unknown())
@@ -42,7 +44,7 @@ const jobStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled
 const submitOutput = {
 	jobId: z.string(),
 	status: jobStatus,
-	type: z.enum(['prepare', 'still', 'render']),
+	type: z.enum(['prepare', 'still', 'render', 'contact']),
 	project: z.string(),
 	createdAt: z.string(),
 };
@@ -69,12 +71,12 @@ const fail = (err: unknown, redact: (s: string) => string): CallToolResult => {
 };
 
 /** A fresh MCP server per HTTP request (stateless transport); jobs live in `service`. */
-export const buildMcpServer = (service: Service): McpServer => {
+export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServer => {
 	const server = new McpServer(
 		{name: SERVER_NAME, version: SERVER_VERSION},
 		{
 			instructions:
-				'Remote Remotion renderer on a Mac. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / submit_render → poll get_render_job → read the artifact at the returned Home-relative path → cleanup_project when done. Projects must contain package.json and package-lock.json; outputs go to out/ and are never overwritten.',
+				'Remote Remotion renderer on a Mac. First call get_server_info and read fileTransfer for complete independent HTTP upload/download/delete instructions, current limits and examples. There are no MCP file-upload/download tools; only metadata and render control use MCP. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / render_contact_sheet / submit_render → query get_render_job until succeeded → download the artifact via its public HTTP downloadPath without Authorization and verify its sha256 on the client → cleanup_project when done. Status defaults to a small summary; request view:details for logs. Video supports inclusive frameRange, H.264 MP4 and ProRes MOV. Projects require package-lock.json. HTTP POST /projects uploads tar.gz projects and returns immutable project handles; shared paths are legacy. File bytes travel over separate HTTP routes and do not enter MCP results. Default delivery is download; output is a logical out/ path, not a write into the project. Explicit delivery:shared keeps legacy behavior. Artifact GET/HEAD needs no Bearer token or signed URL; do not extract MCP credentials for downloads. Project upload POST and artifact GET/HEAD need no authentication. MCP calls and project deletion still require Bearer authentication. tools/list includes frameRange, delivery and encoding options on submit_render, and view/waitMs on get_render_job; refresh cached tool definitions after reconnecting.',
 		},
 	);
 	const wrap =
@@ -91,13 +93,24 @@ export const buildMcpServer = (service: Service): McpServer => {
 		'get_server_info',
 		{
 			title: 'Server and Mac environment status',
-			description: 'Reports service version, OS, CPU architecture, Node/npm, browser, storage (relative to the service working directory) and limits. Never downloads anything.',
+			description: 'Reports service version, environment and limits. Read fileTransfer for the complete independent HTTP upload/download/delete contract: base URL resolution, authentication, tar.gz layout/exclusions, current limits, response fields, Range/resume, checksum verification, errors and curl/MCP examples. File bytes never pass through this tool.',
 			inputSchema: z.strictObject({}),
 			outputSchema: {
 				server: z.object({name: z.string(), version: z.string(), startedAt: z.string()}),
 				platform: z.object({os: z.string(), release: z.string(), arch: z.string()}).loose(),
 				toolchain: z.record(z.string(), z.unknown()),
 				browser: z.record(z.string(), z.unknown()),
+				fileTransfer: z.object({
+					transport: z.literal('http'),
+					fileBytesInMcp: z.literal(false),
+					baseUrl: z.string(),
+					baseUrlExample: z.record(z.string(), z.string()),
+					upload: z.record(z.string(), z.unknown()),
+					download: z.record(z.string(), z.unknown()),
+					deleteProject: z.record(z.string(), z.unknown()),
+					errors: z.record(z.string(), z.unknown()),
+					examples: z.record(z.string(), z.unknown()),
+				}).describe('Complete client-facing HTTP file transfer contract, including live configured limits and usage examples; no credentials or file contents.'),
 				storage: z.record(z.string(), z.unknown()),
 				allowedRoots: z.array(z.string()),
 				limits: z.record(z.string(), z.unknown()),
@@ -113,7 +126,7 @@ export const buildMcpServer = (service: Service): McpServer => {
 		'prepare_project',
 		{
 			title: 'Prepare the Mac environment for a project',
-			description: 'Snapshots the shared project, installs its dependencies on the Mac with npm ci (reused when package.json, package-lock.json and the Mac runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
+			description: 'Snapshots the uploaded revision or legacy shared project, installs its dependencies on the Mac with npm ci (reused when package.json, package-lock.json and the Mac runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
 			inputSchema: z.strictObject({project, entry}),
 			outputSchema: submitOutput,
 		},
@@ -125,7 +138,7 @@ export const buildMcpServer = (service: Service): McpServer => {
 		{
 			title: 'List compositions',
 			description: 'Bundles the current project sources in the prepared Mac environment and returns composition IDs with size, fps and duration. Fails with PROJECT_NOT_READY if prepare_project has not succeeded for the current dependencies, PROJECT_BUSY if another operation holds the project.',
-			inputSchema: z.strictObject({project, entry, inputProps}),
+			inputSchema: z.strictObject({project, entry, inputProps, gl: glSchema.optional()}),
 			outputSchema: {
 				project: z.string(),
 				projectVersion: z.string(),
@@ -149,37 +162,46 @@ export const buildMcpServer = (service: Service): McpServer => {
 		'render_still',
 		{
 			title: 'Render a PNG preview frame',
-			description: 'Queues a PNG render of one frame into the project out/ directory. Returns a jobId immediately; the job succeeds only after the PNG was decoded and delivered.',
+			description: 'Queues a PNG render of one frame. Parameters: project, entry, compositionId, frame, inputProps, scale, gl, delivery, overwrite, output. output is a logical PNG name, not a project file. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. delivery:shared and overwrite are legacy shared-output options only. Default delivery stores an immutable server artifact for HTTP download. Returns a jobId immediately; the job succeeds only after the PNG was decoded and delivered.',
 			inputSchema: z.strictObject({
 				project,
 				entry,
 				compositionId,
 				frame: z.number().int().min(0).optional().describe('Frame number (default 0).'),
 				inputProps,
-				output: z.string().min(1).describe('PNG path inside out/, e.g. "out/preview.png". Existing files are never overwritten.'),
+				...previewFields,
+				output: z.string().min(1).optional().describe('Logical PNG path inside out/, default out/still.png.'),
 			}),
 			outputSchema: submitOutput,
 		},
-		wrap((a: {project: string; entry: string; compositionId: string; frame?: number; inputProps?: Record<string, unknown>; output: string}) =>
+		wrap((a: Parameters<Service['submit']>[1]) =>
 			service.submit('still', a),
 		),
 	);
 
+	server.registerTool('render_contact_sheet', {
+		title: 'Render a labelled PNG contact sheet',
+		description: 'Queues 1..24 distinct frames in caller order, sharing one snapshot, bundle and browser. Parameters: project, entry, compositionId, inputProps, frames, columns, scale, gl, delivery, overwrite, output. Default delivery:download returns a public HTTP downloadPath; output is a logical name. delivery:shared and overwrite are legacy options. Produces a verified PNG labelled with frame numbers and seconds. Default scale 0.25, columns 3; at most 16 million pixels including labels. Any failed frame fails the entire job.',
+		inputSchema: z.strictObject({project, entry, compositionId, inputProps, ...contactFields, output: z.string().min(1).optional().describe('Logical PNG path inside out/, default out/contact-sheet.png.')}),
+		outputSchema: submitOutput,
+	}, wrap((a: Parameters<Service['submit']>[1]) => service.submit('contact', a)));
+
 	server.registerTool(
 		'submit_render',
 		{
-			title: 'Render an MP4 (H.264)',
-			description: 'Queues an MP4/H.264 render with the project-local Remotion CLI. Returns a jobId immediately; poll get_render_job. The artifact is verified (ffprobe + full decode) before it appears in out/.',
+			title: 'Render H.264 MP4 or ProRes MOV',
+			description: 'Queues a project-local CLI render. Parameters: project, entry, compositionId, inputProps, output, frameRange, codec, crf, scale, pixelFormat, colorSpace, imageFormat, x264Preset, videoBitrate, proResProfile, hardwareAcceleration, gl, delivery, overwrite. Default delivery:download stores an immutable artifact; output is a logical name and does not write into project out/. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. frameRange is zero-based and inclusive; omitted renders the full composition. Per-call encoding options override project defaults. H.264 requires .mp4; ProRes requires .mov and uses proResProfile rather than CRF. Verified by ffprobe and full decode before publishing. For delivery:shared only, existing files require overwrite:true.',
 			inputSchema: z.strictObject({
 				project,
 				entry,
 				compositionId,
 				inputProps,
-				output: z.string().min(1).describe('MP4 path inside out/, e.g. "out/final.mp4". Existing files are never overwritten.'),
+				...videoFields,
+				output: z.string().min(1).optional().describe('Logical path inside out/: .mp4 for H.264 (default), .mov for ProRes.'),
 			}),
 			outputSchema: submitOutput,
 		},
-		wrap((a: {project: string; entry: string; compositionId: string; inputProps?: Record<string, unknown>; output: string}) =>
+		wrap((a: Parameters<Service['submit']>[1]) =>
 			service.submit('render', a),
 		),
 	);
@@ -188,15 +210,18 @@ export const buildMcpServer = (service: Service): McpServer => {
 		'get_render_job',
 		{
 			title: 'Job status, progress, result and logs',
-			description: 'Returns status (queued/running/succeeded/failed/cancelled/interrupted), the current phase with progress inside that phase, the artifact or error, and incremental logs from logCursor (pass back log.nextCursor).',
+			description: 'Parameters: jobId, view, waitMs, sinceRevision, logCursor, maxLogBytes. Defaults to view:summary with no log text and bounded diagnostics. view:details retrieves full metadata and incremental logs (default 8 KiB; pass log.nextCursor unchanged for the same job). Explicit log parameters imply details for compatibility. waitMs up to 20000 waits for a revision change or completion. frameEtaSeconds estimates only the remaining frame render stage, not the whole job. A succeeded download artifact has a public HTTP downloadPath: use ordinary HTTP GET/HEAD without Authorization; do not extract MCP credentials.',
 			inputSchema: z.strictObject({
 				jobId,
-				logCursor: z.number().int().min(0).optional(),
-				maxLogBytes: z.number().int().min(1).max(256 * 1024).optional(),
+				view: z.enum(['summary', 'details']).optional().describe('summary (default): bounded status/progress/result and no log text. details: full metadata and incremental log text. Explicit logCursor/maxLogBytes imply details if view is omitted.'),
+				waitMs: z.number().int().min(0).max(20_000).optional().describe('Wait up to 20000 ms for a revision change or terminal state; default 0. Disconnecting this wait does not cancel the job.'),
+				sinceRevision: z.number().int().nonnegative().optional().describe('Last observed job revision; pair with waitMs to wait for newer progress.'),
+				logCursor: z.number().int().min(0).optional().describe('Pass log.nextCursor from the same job unchanged. Oversized/stale cursors are adjusted; do not invent an offset.'),
+				maxLogBytes: z.number().int().min(1).max(256 * 1024).optional().describe('Log chunk byte budget, 1..262144; details defaults to 8192 bytes. Logs are omitted in summary.'),
 			}),
 			outputSchema: {
 				jobId: z.string(),
-				type: z.enum(['prepare', 'still', 'render']),
+				type: z.enum(['prepare', 'still', 'render', 'contact']),
 				project: z.string(),
 				status: jobStatus,
 				phase: z.string().nullable(),
@@ -206,6 +231,10 @@ export const buildMcpServer = (service: Service): McpServer => {
 				createdAt: z.string(),
 				startedAt: z.string().nullable(),
 				finishedAt: z.string().nullable(),
+				updatedAt: z.string(),
+				revision: z.number(),
+				view: z.enum(['summary', 'details']),
+				timing: z.object({elapsedMs: z.number(), phaseElapsedMs: z.number(), phaseDurationsMs: z.record(z.string(), z.number()), renderFps: z.number().nullable(), frameEtaSeconds: z.number().nullable()}).nullable(),
 				cancelRequested: z.boolean(),
 				result: z.record(z.string(), z.unknown()).nullable(),
 				artifact: z
@@ -216,6 +245,7 @@ export const buildMcpServer = (service: Service): McpServer => {
 						sha256: z.string(),
 						media: z.record(z.string(), z.unknown()),
 						publishedAt: z.string(),
+						kind: z.enum(['download', 'shared']).optional(), artifactId: z.string().optional(), downloadPath: z.string().optional(), filename: z.string().optional(), mimeType: z.string().optional(), expiresAt: z.string().optional(),
 					})
 					.nullable(),
 				error: errorShape.nullable(),
@@ -226,11 +256,13 @@ export const buildMcpServer = (service: Service): McpServer => {
 					nextCursor: z.number(),
 					truncatedBefore: z.boolean(),
 					hasMore: z.boolean(),
+					cursorAdjusted: z.boolean().optional(),
+					minBytesRequired: z.number().optional(),
 				}),
 			},
 			annotations: {readOnlyHint: true},
 		},
-		wrap((a: {jobId: string; logCursor?: number; maxLogBytes?: number}) => service.getJob(a.jobId, a.logCursor, a.maxLogBytes)),
+		wrap((a: JobQuery) => service.queryJob(a, signal)),
 	);
 
 	server.registerTool(
@@ -253,7 +285,7 @@ export const buildMcpServer = (service: Service): McpServer => {
 		'cleanup_project',
 		{
 			title: 'Delete a project\'s Mac cache',
-			description: 'Deletes only .remotion-mcp/cache/projects/<project-id>/ (workspace copies, node_modules, temp files). Keeps job records, the shared browser and everything in the shared project, including out/. Refused with PROJECT_BUSY while the project has operations.',
+			description: 'Deletes only .remotion-mcp/cache/projects/<project-id>/ (workspace copies, node_modules, temp files). Keeps job records, uploaded source revisions, downloadable artifacts, the shared browser and everything in legacy shared projects, including out/. Refused with PROJECT_BUSY while the project has operations.',
 			inputSchema: z.strictObject({project}),
 			outputSchema: {
 				project: z.string(),

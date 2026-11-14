@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {JobLog} from '../../src/logs.js';
+import {JobTiming} from '../../src/timing.js';
 import {applyOverlay, call, connect, preparedProject, readFullLog, startServer, testBrowserConfig, waitForJob, writeServiceConfig} from '../helpers/harness.js';
 
 const PHASE_ORDER = ['snapshot', 'install', 'bundle', 'render', 'verify', 'publish'];
@@ -31,6 +34,44 @@ describe('F14 job status, errors and logs', () => {
 		expect(sub.isError, sub.text).toBe(false);
 		return (await waitForJob(ctx.client, sub.data.jobId)).job;
 	};
+
+	it('F14: status defaults to a small summary, details retain logs, large cursors are harmless', async () => {
+		const id = ctx.prepareJob.jobId;
+		const summary = await call(ctx.client, 'get_render_job', {jobId: id});
+		expect(summary.data.view).toBe('summary');
+		expect(summary.data.log.text).toBe('');
+		expect(Buffer.byteLength(summary.text)).toBeLessThan(8192);
+		const details = await call(ctx.client, 'get_render_job', {jobId: id, view: 'details'});
+		expect(details.data.log.text.length).toBeGreaterThan(0);
+		for (const logCursor of [1e12, Number.MAX_SAFE_INTEGER]) {
+			const res = await call(ctx.client, 'get_render_job', {jobId: id, logCursor});
+			expect(res.isError, res.text).toBe(false);
+			expect(res.data.log).toMatchObject({text: '', hasMore: false, cursorAdjusted: true});
+		}
+		const conflict = await call(ctx.client, 'get_render_job', {jobId: id, view: 'summary', logCursor: 0});
+		expect(conflict.data.error.code).toBe('INVALID_ARGUMENT');
+		for (const logCursor of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+			const res = await call(ctx.client, 'get_render_job', {jobId: id, logCursor});
+			expect(res.isError).toBe(true);
+		}
+		const before = performance.now();
+		const terminal = await call(ctx.client, 'get_render_job', {jobId: id, waitMs: 20_000});
+		expect(terminal.data.status).toBe('succeeded');
+		expect(performance.now() - before).toBeLessThan(2000);
+	});
+
+	it('F14: bounded waiting observes a revision change and reports stable final timing', async () => {
+		const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/wait.mp4'});
+		const first = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId})).data;
+		const next = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId, sinceRevision: first.revision, waitMs: 20_000})).data;
+		expect(next.revision).toBeGreaterThan(first.revision);
+		const {job} = await waitForJob(ctx.client, sub.data.jobId);
+		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		expect(job.timing.elapsedMs).toBeGreaterThan(0);
+		expect(job.timing.phaseDurationsMs.verify).toBeGreaterThan(0);
+		expect(job.timing.frameEtaSeconds).toBeNull();
+		expect((await call(ctx.client, 'get_render_job', {jobId: job.jobId})).data.timing).toEqual(job.timing);
+	});
 
 	it('F14: a render reports ordered phases and progress, then a stable terminal state', async () => {
 		const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/f14.mp4'});
@@ -142,5 +183,43 @@ describe('F14 job status, errors and logs', () => {
 			await client.close();
 			await server.stop();
 		}
+	});
+});
+
+describe('F14 bounded Unicode logs and phase-local ETA', () => {
+	it('F14: byte pagination preserves Unicode and exposes the minimum budget for a multibyte character', () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f14-unicode-'));
+		try {
+			const log = new JobLog(dir, 'unicode', 4096, () => ({apply: (s: string) => s}) as any);
+			log.append('中文🙂 line');
+			const full = log.read(0, 4096).text;
+			let cursor = 0;
+			let text = '';
+			for (let i = 0; i < 200; i++) {
+				let chunk = log.read(cursor, 1);
+				if (chunk.minBytesRequired) chunk = log.read(cursor, chunk.minBytesRequired);
+				expect(chunk.text).not.toContain('\uFFFD');
+				text += chunk.text;
+				cursor = chunk.nextCursor;
+				if (!chunk.hasMore) break;
+			}
+			expect(text).toBe(full);
+			expect(() => log.read(Infinity, 512)).toThrow();
+			expect(() => log.read(0, -1)).toThrow();
+		} finally { fs.rmSync(dir, {recursive: true, force: true}); }
+	});
+
+	it('F14: ETA uses frame samples, resets for encoding, and becomes unknown when stalled', () => {
+		let clock = 0;
+		const timing = new JobTiming(() => clock);
+		timing.update('render', {step: 'frames', current: 0, total: 100});
+		expect(timing.snapshot().frameEtaSeconds).toBeNull();
+		clock += 1000;
+		timing.update('render', {step: 'frames', current: 10, total: 100});
+		expect(timing.snapshot()).toMatchObject({renderFps: 10, frameEtaSeconds: 9});
+		clock += 16000;
+		expect(timing.snapshot().renderFps).toBeNull();
+		timing.update('render', {step: 'encode', current: 2, total: 100});
+		expect(timing.snapshot().frameEtaSeconds).toBeNull();
 	});
 });

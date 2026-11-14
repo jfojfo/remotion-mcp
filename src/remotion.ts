@@ -7,6 +7,8 @@ import {ToolError, type ErrorCode} from './errors.js';
 import {runManaged} from './process.js';
 import type {Toolchain} from './toolchain.js';
 import {remotionCliScript} from './workspace.js';
+import type {RenderOptions} from './render-options.js';
+import type {ContactOptions} from './render-options.js';
 
 const HELPERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'helpers');
 
@@ -33,6 +35,7 @@ type CliRun = {
 	fallbackMessage: string;
 	input?: string;
 	command?: string;
+	env?: NodeJS.ProcessEnv;
 };
 
 /** Maps CLI/renderer output to a specific error code. */
@@ -83,7 +86,7 @@ const runCli = async (run: CliRun) => {
 		command: run.command ?? run.toolchain.nodePath,
 		args: run.command ? run.args : [remotionCliScript(run.ws), ...run.args],
 		cwd: run.ws,
-		env: run.toolchain.env,
+		env: run.env ?? run.toolchain.env,
 		timeoutMs: run.timeoutMs,
 		label: run.label,
 		signal: run.ctx.signal,
@@ -165,6 +168,7 @@ export const listCompositions = async ({
 	toolchain,
 	ctx,
 	timeoutMs,
+	gl,
 }: {
 	ws: string;
 	serveUrl: string;
@@ -173,6 +177,7 @@ export const listCompositions = async ({
 	toolchain: Toolchain;
 	ctx: OpContext;
 	timeoutMs: number;
+	gl?: string;
 }): Promise<CompositionInfo[]> => {
 	const {stdout} = await runCli({
 		ws,
@@ -183,7 +188,7 @@ export const listCompositions = async ({
 		label: 'composition query',
 		command: toolchain.nodePath,
 		args: [path.join(HELPERS_DIR, 'list-compositions.cjs')],
-		input: JSON.stringify({serveUrl, inputProps, browserExecutable, timeoutInMilliseconds: Math.max(5000, timeoutMs - 5000)}),
+		input: JSON.stringify({serveUrl, inputProps, browserExecutable, gl, timeoutInMilliseconds: Math.max(5000, timeoutMs - 5000)}),
 		fallbackCode: 'COMPOSITIONS_FAILED',
 		fallbackMessage: 'Evaluating the compositions failed',
 	});
@@ -217,6 +222,8 @@ export const renderStill = async ({
 	toolchain,
 	config,
 	ctx,
+	options = {},
+	env,
 }: {
 	ws: string;
 	serveUrl: string;
@@ -228,6 +235,8 @@ export const renderStill = async ({
 	toolchain: Toolchain;
 	config: ResolvedConfig;
 	ctx: OpContext;
+	options?: RenderOptions;
+	env?: NodeJS.ProcessEnv;
 }) => {
 	ctx.progress('render', {current: 0, total: 1, ratio: 0});
 	await runCli({
@@ -245,7 +254,9 @@ export const renderStill = async ({
 			`--frame=${frame}`,
 			'--image-format=png',
 			...commonRenderFlags(browserExecutable, propsFile),
+			...renderOptionFlags(options, true),
 		],
+		env,
 		fallbackCode: 'RENDER_FAILED',
 		fallbackMessage: 'Rendering the still failed',
 	});
@@ -262,6 +273,8 @@ export const renderVideo = async ({
 	toolchain,
 	config,
 	ctx,
+	options = {},
+	env,
 }: {
 	ws: string;
 	serveUrl: string;
@@ -272,6 +285,8 @@ export const renderVideo = async ({
 	toolchain: Toolchain;
 	config: ResolvedConfig;
 	ctx: OpContext;
+	options?: RenderOptions;
+	env?: NodeJS.ProcessEnv;
 }) => {
 	ctx.progress('render', {step: 'frames', ratio: 0});
 	const args = [
@@ -279,8 +294,9 @@ export const renderVideo = async ({
 		serveUrl,
 		compositionId,
 		outFile,
-		'--codec=h264',
+		`--codec=${options.codec ?? 'h264'}`,
 		...commonRenderFlags(browserExecutable, propsFile),
+		...renderOptionFlags(options),
 	];
 	if (config.renderConcurrency) args.push(`--concurrency=${config.renderConcurrency}`);
 	await runCli({
@@ -291,6 +307,7 @@ export const renderVideo = async ({
 		timeoutMs: config.timeouts.renderMs,
 		label: 'remotion render',
 		args,
+		env,
 		fallbackCode: 'RENDER_FAILED',
 		fallbackMessage: 'Rendering the video failed',
 		onLine: (line) => {
@@ -308,6 +325,54 @@ export const renderVideo = async ({
 		},
 	});
 	ctx.progress('render', {step: 'encode', ratio: 1});
+};
+
+export const renderOptionFlags = (p: RenderOptions, still = false): string[] => {
+	const args: string[] = [];
+	if (p.gl !== undefined) args.push(`--gl=${p.gl}`);
+	if (p.scale !== undefined) args.push(`--scale=${p.scale}`);
+	if (still) return args;
+	if (p.frameRange) args.push(`--frames=${p.frameRange[0]}-${p.frameRange[1]}`);
+	for (const [key, flag] of [['crf', 'crf'], ['pixelFormat', 'pixel-format'], ['colorSpace', 'color-space'], ['imageFormat', 'image-format'], ['x264Preset', 'x264-preset'], ['videoBitrate', 'video-bitrate'], ['proResProfile', 'prores-profile'], ['hardwareAcceleration', 'hardware-acceleration']] as const) {
+		if (p[key] !== undefined) args.push(`--${flag}=${p[key]}`);
+	}
+	return args;
+};
+
+export const renderContact = async (args: {
+	ws: string; serveUrl: string; compositionId: string; browserExecutable: string;
+	toolchain: Toolchain; ctx: OpContext; env: NodeJS.ProcessEnv; config: ResolvedConfig;
+	options: ContactOptions; inputProps: Record<string, unknown>; outDir: string;
+}): Promise<{fps: number}> => {
+	args.ctx.progress('render', {step: 'frames', current: 0, total: args.options.frames.length, ratio: 0});
+	const result = await runCli({
+		ws: args.ws, toolchain: args.toolchain, ctx: args.ctx, env: args.env,
+		phase: 'render', timeoutMs: args.config.timeouts.stillMs,
+		command: args.toolchain.nodePath, args: [path.join(HELPERS_DIR, 'render-contact.cjs')],
+		label: 'contact sheet frames', fallbackCode: 'RENDER_FAILED', fallbackMessage: 'Rendering contact sheet frames failed',
+		input: JSON.stringify({...args.options, serveUrl: args.serveUrl, compositionId: args.compositionId, browserExecutable: args.browserExecutable, inputProps: args.inputProps, outDir: args.outDir, timeoutMs: args.config.timeouts.stillMs, scale: args.options.scale ?? 0.25}),
+		onLine: line => {
+			const m = /^Rendered (\d+)\/(\d+)/.exec(line);
+			if (m) args.ctx.progress('render', {step: 'frames', current: Number(m[1]), total: Number(m[2]), ratio: Number(m[1]) / Number(m[2])});
+		},
+	});
+	const line = result.stdout.split('\n').find(l => l.startsWith('__REMOTION_MCP_RESULT__ '));
+	if (!line) throw new ToolError('RENDER_FAILED', 'Contact sheet produced no metadata');
+	return JSON.parse(line.slice('__REMOTION_MCP_RESULT__ '.length));
+};
+
+export const instrumentBrowser = async (tmp: string, executable: string, toolchain: Toolchain, gl?: string) => {
+	const launcher = path.join(tmp, 'browser-launcher.cjs');
+	await fsp.writeFile(launcher, '#!/usr/bin/env node\n' + await fsp.readFile(path.join(HELPERS_DIR, 'browser-launcher.cjs'), 'utf8'), {mode: 0o700});
+	const output = path.join(tmp, 'gpu.json');
+	return {
+		browserExecutable: launcher,
+		env: {...toolchain.env, REMOTION_MCP_GPU_SETTINGS: JSON.stringify({executable, output, gl})},
+		read: async (): Promise<Record<string, unknown>> => {
+			try { return JSON.parse(await fsp.readFile(output, 'utf8')); }
+			catch { return {source: 'unknown', glRequested: gl ?? null, renderer: null, acceleration: 'unknown', reason: 'No CDP GPU information was available from the render browser', videoEncoder: {source: 'unknown', encoder: null}}; }
+		},
+	};
 };
 
 /** Runs the project's own ffprobe/ffmpeg (shipped with @remotion/compositor-*). */

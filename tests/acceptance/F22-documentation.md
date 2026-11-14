@@ -1,6 +1,6 @@
 # F22 — 启动与使用说明：文档操作验收
 
-验收环境：**干净的 Mac**（没有 `.remotion-mcp/`，没有全局 Remotion）+ Linux Agent + 实际共享目录。
+验收环境：**干净的 Mac**（没有 `.remotion-mcp/`，没有全局 Remotion）+ Linux Agent + HTTP 工程上传和产物下载。
 执行人只按 [`README.md`](../../README.md) 操作；任何需要文档之外知识的步骤都记为失败并修订文档。
 完成后把结果写入 `docs/verification/<run-id>/`（`feature-results.json` 中 `featureId: "F22"`），状态只用 `not_run/passed/failed/blocked`。
 
@@ -14,32 +14,37 @@
 | A4 | 配置示例（`docs/config.example.json`）可直接使用；令牌示例为占位值，令牌文件要求 `chmod 600` | |
 | A5 | 远程网络入口（私有网络或 TLS 入口）有说明，未建议公网暴露 | |
 | A6 | Mac 前台启动、launchd 后台启动/状态/重启/停止命令完整，plist 的 `ProgramArguments` 指向安装目录的启动器 | |
-| A7 | Linux 端挂载要求和 MCP Client 配置示例（含 Authorization 头占位值） | |
-| A8 | 8 个工具的用途和一次完整制作的调用示例 | |
+| A7 | Linux 端工程上传/成品下载示例不含凭据；MCP 与源码删除明确使用认证 | |
+| A8 | 9 个工具及完整参数说明，含 frameRange、delivery、view、waitMs；fileTransfer 提供完整 HTTP 调用约定 | |
 | A9 | 故障定位表覆盖认证、路径、锁文件、安装失败原因、版本不一致、未就绪、忙碌、浏览器、打包、素材、超时、输出冲突、中断 | |
 | A10 | 清理说明：范围、结果状态、`PROJECT_BUSY`、清理后需重新准备、旧任务仍可查询 | |
 | A11 | 明确服务重启不自动续跑任务 | |
 | A12 | 文档中的路径不含作者 Home（只用 `~/...`、`/Users/YOUR_USER`、`<mac-host>` 等占位） | |
 
-A12 可用 `grep -rn "/Users/[a-z]" README.md docs/*.json docs/launchd | grep -v YOUR_USER` 辅助检查（应无输出）。
+A12 可用 `rg -n "/Users/[a-z]" README.md docs/*.json docs/launchd` 辅助检查（应无作者 Home 路径）。
 
 ## B. 按文档部署并完成一次制作
 
 | # | 操作（按 README 章节） | 预期 | 结果 |
 | --- | --- | --- | --- |
-| B1 | §2 安装：`npm ci && npm run package -- --out=~/work/tools/remotion-mcp`，`~/work/tools/remotion-mcp/remotion-mcp --version` | 输出版本号；安装目录只有 `app/`、启动器和 `config.example.json` | |
+| B1 | §2 安装：`npm ci && npm run package -- --out=~/work/tools/remotion-mcp`，`~/work/tools/remotion-mcp/remotion-mcp --version` | 输出版本号；安装目录包含 app/、两个启动器和 config.example.json，启动后创建私有 artifacts/ 与 .remotion-mcp/ | |
 | B2 | §4 在安装目录创建 `token`、`config.json`（监听 `127.0.0.1:9005`） | 文件权限 600 | |
 | B3 | §5.2 用 launchd 启动，在 Mac 检查健康状态 | `curl http://127.0.0.1:9005/healthz` 返回 `{"ok":true}`；`.remotion-mcp/` 只出现在安装目录 | |
-| B4 | §6 Linux 挂载共享目录，按 §4.3 建立 SSH 隧道或使用 TLS 入口，并配置 MCP Client | 隧道客户端地址 `http://127.0.0.1:9005/mcp`；工具列表含 8 个工具；错误令牌返回 401 | |
-| B5 | Linux 运行 `npm run test:e2e`（F21） | F21 `passed`；`get_server_info` 报告 `darwin` 与实际 CPU 架构 | |
-| B6 | §9 调用 `cleanup_project` 后重新 `prepare_project` 并渲染 | `cleaned` → 再次成功；`out/` 成品仍在且摘要不变 | |
+| B4 | §6 Linux 从私有目录上传工程，按 §4.3 建立 SSH 隧道或使用已有安全入口，并配置 MCP Client | 隧道客户端地址 `http://127.0.0.1:9005/mcp`；工具列表含 9 个工具；MCP 错误令牌返回 401；上传无令牌也可完成，返回固定版本句柄 | |
+| B5 | Linux 运行 `npm run test:e2e:http`（F21 HTTP） | F21 `passed`；`get_server_info` 报告 `darwin` 与实际 CPU 架构 | |
+| B6 | §9 调用 `cleanup_project` 后重新 `prepare_project` 并渲染 | `cleaned` → 再次成功；历史 downloadPath 仍可下载且摘要不变 | |
 | B7 | §5.2 `launchctl bootout` 停止，再 `bootstrap` | 旧任务可查询；停止前运行中的任务为 `interrupted` | |
 | B8 | 制造一次错误（如删除锁文件后 `prepare_project`），按 §8 定位 | 按表格能找到原因与处理方式 | |
+| B9 | §7.2–7.3 局部 MP4、ProRes、拼图与同名历史产物下载；F21 HTTP 已包含这些步骤 | Linux 独立验证摘要和媒体；不同任务的同名输出均可下载原始字节，客户端校验后才替换本地文件；摘要轮询无日志，GL 证据标明实际进程 | |
+| B10 | 按 get_server_info.fileTransfer 的示例完成上传、下载、续传及源码删除 | 上传/下载不传认证头；MCP/删除仍认证；大小、SHA-256、Range 及实际限制与说明一致 | |
+| B11 | 核对 initialize 版本及原始 tools/list，再核对客户端展示 | 新参数类型、范围、逐项 description 和概要完整；不能仅以重连状态判断已刷新 | |
 
 ## C. 结论
 
 - 状态：`not_run`
 - 执行人 / 日期：
 - Mac（型号、macOS 版本、架构）：
-- 共享目录类型（两端）：
+- Linux 入口与网络路径：
 - 文档修订：
+
+本清单适用于 0.3.3。严格干净 Mac 首装尚未执行，状态保持 not_run；升级、缓存环境与 Linux HTTP 实测见 [验收摘要](../../docs/verification/README.md)。

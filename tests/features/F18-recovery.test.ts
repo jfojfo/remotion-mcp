@@ -105,7 +105,7 @@ describe('F18 restart and recovery', () => {
 
 		const outDir = path.join(ctx.sandbox.projectAbs('demo'), 'out');
 		const baseRecord = readJobRecord(ctx.sandbox, base.jobId);
-		const craft = (name: string, content: Buffer | null, seq: number) => {
+		const craft = (name: string, content: Buffer | null, seq: number, overwrite = false) => {
 			const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
 			const output = `out/${name}`;
 			const partial = `out/.${name}.${jobId}.partial`;
@@ -117,12 +117,12 @@ describe('F18 restart and recovery', () => {
 				seq,
 				status: 'running',
 				phase: 'publish',
-				params: {...baseRecord.params, output},
+				params: {...baseRecord.params, output, overwrite},
 				finishedAt: null,
 				artifact: null,
 				process: null,
 				error: null,
-				publishing: {output, partial, sha256: base.artifact.sha256, bytes: base.artifact.bytes, media: base.artifact.media, startedAt: new Date().toISOString()},
+				publishing: {output, partial, overwrite, sha256: base.artifact.sha256, bytes: base.artifact.bytes, media: base.artifact.media, startedAt: new Date().toISOString()},
 			};
 			fs.writeFileSync(path.join(jobsDir(), `${jobId}.json`), JSON.stringify(rec));
 			return {jobId, partial};
@@ -130,21 +130,25 @@ describe('F18 restart and recovery', () => {
 		const good = craft('f18-delivered.png', fs.readFileSync(path.join(outDir, 'f18-base.png')), baseRecord.seq + 1);
 		const bad = craft('f18-corrupt.png', Buffer.from('not the verified artifact'), baseRecord.seq + 2);
 		const missing = craft('f18-missing.png', null, baseRecord.seq + 3);
+		const replaced = craft('f18-replaced.png', fs.readFileSync(path.join(outDir, 'f18-base.png')), baseRecord.seq + 4, true);
+		const retained = craft('f18-retained.png', Buffer.from('original artifact remains'), baseRecord.seq + 5, true);
 
 		server = await startServer(ctx.sandbox);
 		client = await connect(server.url);
 		const okJob = await getJob(good.jobId);
 		expect(okJob.status).toBe('succeeded');
 		expect(okJob.artifact).toMatchObject({output: 'out/f18-delivered.png', sha256: base.artifact.sha256, bytes: base.artifact.bytes});
-		for (const j of [bad, missing]) {
+		expect((await getJob(replaced.jobId)).status).toBe('succeeded');
+		for (const j of [bad, missing, retained]) {
 			const job = await getJob(j.jobId);
 			expect(job.status).toBe('interrupted');
 			expect(job.artifact).toBeNull();
 		}
-		for (const j of [good, bad, missing]) {
+		for (const j of [good, bad, missing, replaced, retained]) {
 			expect(fs.existsSync(path.join(ctx.sandbox.projectAbs('demo'), j.partial))).toBe(false);
 		}
 		expect(fs.readFileSync(path.join(outDir, 'f18-corrupt.png'), 'utf8')).toBe('not the verified artifact');
+		expect(fs.readFileSync(path.join(outDir, 'f18-retained.png'), 'utf8')).toBe('original artifact remains');
 	});
 
 	const foreign = foreignProcess();

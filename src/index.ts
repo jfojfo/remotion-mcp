@@ -16,6 +16,8 @@ that holds the remotion-mcp launcher:
   token                  Bearer token, used when config.json sets no tokenFile (chmod 600)
   .remotion-mcp/         workspaces, Mac node_modules, browsers, job state, logs
   app/                   service code, replaced on upgrade
+  artifacts/             private, immutable deliverables served over HTTP
+  remotion-mcp-client    project upload and artifact download command
 
 From a source checkout (node dist/index.js) the base is the current working directory
 and config.json lives in ./.remotion-mcp/data/.
@@ -61,7 +63,7 @@ const main = async () => {
 
 	const httpServer = createHttpServer(service, config, (e) => {
 		if (e.status >= 400 || process.env.REMOTION_MCP_ACCESS_LOG === '1') {
-			log(`${e.method} ${e.path} ${e.status} ${e.ms}ms${e.reason ? ` (${e.reason})` : ''}`);
+			log(`http ${JSON.stringify(e)}`);
 		}
 	});
 	await new Promise<void>((resolve, reject) => {

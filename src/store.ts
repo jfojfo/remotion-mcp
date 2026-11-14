@@ -6,14 +6,22 @@ import {ToolError, type ErrorPayload} from './errors.js';
 import {readJsonFile, writeJsonAtomic} from './fs-utils.js';
 import type {ProcessRecord} from './process.js';
 import type {MediaMetadata} from './verify.js';
+import type {RenderOptions, ContactOptions} from './render-options.js';
+import type {TimingSnapshot} from './timing.js';
 
-export type JobType = 'prepare' | 'still' | 'render';
+export type JobType = 'prepare' | 'still' | 'render' | 'contact';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export const TERMINAL_STATUSES: ReadonlySet<JobStatus> = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 export const isTerminal = (s: JobStatus) => TERMINAL_STATUSES.has(s);
 
 export type Artifact = {
-	/** Home-relative path, e.g. `~/work/project/demo/out/final.mp4`. */
+	kind?: 'download' | 'shared';
+	artifactId?: string;
+	downloadPath?: string;
+	filename?: string;
+	mimeType?: string;
+	expiresAt?: string;
+	/** HTTP download path, or a Home-relative file path for legacy shared delivery. */
 	path: string;
 	output: string;
 	bytes: number;
@@ -23,6 +31,9 @@ export type Artifact = {
 };
 
 export type PublishRecord = {
+	kind?: 'download' | 'shared';
+	artifact?: Artifact;
+	overwrite?: boolean;
 	output: string;
 	partial: string;
 	sha256: string;
@@ -31,7 +42,8 @@ export type PublishRecord = {
 	startedAt: string;
 };
 
-export type JobParams = {
+export type JobParams = RenderOptions & Partial<ContactOptions> & {
+	delivery?: 'download' | 'shared';
 	entry: string;
 	compositionId?: string;
 	frame?: number;
@@ -40,6 +52,8 @@ export type JobParams = {
 };
 
 export type JobRecord = {
+	revision?: number;
+	timing?: TimingSnapshot;
 	jobId: string;
 	seq: number;
 	type: JobType;
@@ -59,7 +73,7 @@ export type JobRecord = {
 	artifact: Artifact | null;
 	/** Managed process currently running for this job (for restart recovery). */
 	process: ProcessRecord | null;
-	/** Set while a deliverable is being written to the shared out/ directory. */
+	/** Set while a deliverable is being committed to artifact storage or shared out/. */
 	publishing: PublishRecord | null;
 	warnings: string[];
 };
@@ -118,7 +132,7 @@ export class JobStore {
 		if (isTerminal(current.status) && patch.status && patch.status !== current.status) {
 			throw new Error(`Job ${jobId} is already ${current.status}; refusing to move to ${patch.status}`);
 		}
-		const next: JobRecord = {...current, ...patch, updatedAt: new Date().toISOString()};
+		const next: JobRecord = {...current, ...patch, revision: (current.revision ?? 0) + 1, updatedAt: new Date().toISOString()};
 		this.jobs.set(jobId, next);
 		if (persist) writeJsonAtomic(this.file(jobId), next);
 		return next;

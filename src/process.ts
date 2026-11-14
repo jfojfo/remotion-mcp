@@ -1,5 +1,6 @@
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
+import {StringDecoder} from 'node:string_decoder';
 import {ToolError} from './errors.js';
 
 const execFileAsync = promisify(execFile);
@@ -168,8 +169,14 @@ export const runManaged = (opts: RunOptions): Promise<RunOutcome> => {
 
 		const lineSplitter = (stream: 'stdout' | 'stderr') => {
 			let pending = '';
+			const decoder = new StringDecoder('utf8');
+			const source = stream === 'stdout' ? child.stdout : child.stderr;
+			source?.on('end', () => {
+				pending += decoder.end();
+				if (pending) opts.onLine?.(pending, stream);
+			});
 			return (chunk: Buffer) => {
-				const text = chunk.toString('utf8');
+				const text = decoder.write(chunk);
 				if (stream === 'stdout' && opts.captureStdout && stdout.length < 16 * 1024 * 1024) {
 					stdout += text;
 				}

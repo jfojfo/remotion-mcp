@@ -21,6 +21,16 @@ export const outputExists = async (projectAbs: string, outputRel: string) => {
 	}
 };
 
+export const assertOutputTarget = async (projectAbs: string, outputRel: string, overwrite = false) => {
+	try {
+		const st = await fsp.lstat(path.join(projectAbs, outputRel));
+		if (!overwrite) throw new ToolError('OUTPUT_EXISTS', 'The output file already exists; use overwrite:true to replace it', {output: outputRel});
+		if (!st.isFile() || st.isSymbolicLink()) throw new ToolError('OUTPUT_PATH_INVALID', 'Only a regular output file can be replaced', {output: outputRel});
+	} catch (err) {
+		if (!isNodeError(err, 'ENOENT')) throw err;
+	}
+};
+
 const writeFailure = (err: unknown, output: string) => {
 	const code = isNodeError(err) ? err.code : undefined;
 	return new ToolError('OUTPUT_WRITE_FAILED', code === 'ENOSPC' ? 'Not enough space in the shared output directory' : 'Writing to the shared output directory failed', {
@@ -67,6 +77,7 @@ export const publishArtifact = async ({
 	ctx,
 	recordPublishing,
 	beforeCommit,
+	overwrite = false,
 }: {
 	jobId: string;
 	projectAbs: string;
@@ -77,17 +88,17 @@ export const publishArtifact = async ({
 	ctx: OpContext;
 	recordPublishing: (rec: PublishRecord | null) => void;
 	beforeCommit: () => void;
+	overwrite?: boolean;
 }): Promise<Artifact> => {
 	ctx.progress('publish', {step: 'copy', ratio: 0});
 	const source = await sha256File(sourceFile);
 	const dirAbs = await prepareOutputDir(projectAbs, outputRel);
 	const targetAbs = path.join(projectAbs, outputRel);
-	if (await outputExists(projectAbs, outputRel)) {
-		throw new ToolError('OUTPUT_EXISTS', 'The output file already exists; choose another name', {output: outputRel});
-	}
+	await assertOutputTarget(projectAbs, outputRel, overwrite);
 	const partialRel = partialNameFor(outputRel, jobId);
 	const partialAbs = path.join(projectAbs, partialRel);
 	recordPublishing({
+		overwrite,
 		output: outputRel,
 		partial: partialRel,
 		sha256: source.sha256,
@@ -111,9 +122,13 @@ export const publishArtifact = async ({
 				actual: shared.sha256,
 			});
 		}
+		// Recheck parents and target immediately before committing, including late symlinks.
+		await prepareOutputDir(projectAbs, outputRel);
+		await assertOutputTarget(projectAbs, outputRel, overwrite);
 		beforeCommit();
 		try {
-			await commitNoClobber(partialAbs, targetAbs);
+			if (overwrite) await fsp.rename(partialAbs, targetAbs);
+			else await commitNoClobber(partialAbs, targetAbs);
 		} catch (err) {
 			if (isNodeError(err, 'EEXIST')) {
 				throw new ToolError('OUTPUT_EXISTS', 'The output file appeared while publishing; the existing file was left untouched', {output: outputRel});

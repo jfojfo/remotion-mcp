@@ -6,3 +6,6 @@ release/
 tests/fixtures/*/node_modules/
 tests/fixtures/*/out/
 tests/.tmp/
+
+# Private HTTP deliverables (source-checkout runs).
+/artifacts/
