@@ -1,6 +1,6 @@
 {
   "name": "remotion-mcp",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "description": "Remote Remotion MCP server running on macOS for Linux agents",
   "type": "module",

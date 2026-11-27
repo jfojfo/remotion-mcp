@@ -60,7 +60,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 		effect: 'Deletes only the uploaded source revision. Does not delete artifacts, historical jobs or prepared dependency caches. Use MCP cleanup_project separately for caches. Queued/running project operations block deletion with 409.',
 	},
 	errors: {
-		format: 'Non-success HTTP responses are JSON with error (string code) and optionally message. Use HTTP status first; validation errors may use different domain codes.',
+		format: 'Non-success HTTP responses are JSON with error (string code), optionally message, and for validation failures details (e.g. the offending archive path or dependencies). Use HTTP status first; validation errors may use different domain codes.',
 		statuses: {'400': 'Invalid project name/archive, missing manifest/lock, unsupported dependencies or other validation failure.', '401': 'Missing/invalid Bearer credential on MCP or project deletion; upload POST and artifact GET/HEAD do not require authentication.', '403': 'Origin not allowed on MCP or project routes. Non-browser clients normally omit Origin.', '404': 'Unknown project revision or artifact.', '405': 'Unsupported HTTP method.', '409': 'UPLOAD_BUSY, PROJECT_BUSY or DOWNLOAD_BUSY; retry after active work finishes.', '410': 'ARTIFACT_EXPIRED while an expired record is still present.', '413': 'Compressed/expanded upload exceeds transfer limits (other snapshot validation failures may return 400).', '415': 'Upload requires Content-Type: application/gzip.', '416': 'Invalid or unsatisfiable single byte range.', '503': 'ARTIFACT_UNAVAILABLE; stored file temporarily unavailable.', '507': 'PROJECT_CAPACITY or ARTIFACT_CAPACITY; free capacity before retrying.'},
 	},
 	examples: {

@@ -53,7 +53,7 @@ export class ProjectUploads {
 					const rel = entry.path.replace(/^(\.\/)+/, '').replace(/\/$/, '');
 					if (!rel && entry.type === 'Directory') { entry.resume(); return; }
 					parseRelativePath(rel, 'archive entry');
-					if (!['File', 'Directory'].includes(entry.type)) throw new ToolError('UPLOAD_INVALID', 'Only regular files and directories may be uploaded');
+					if (!['File', 'Directory'].includes(entry.type)) throw new ToolError('UPLOAD_INVALID', 'Only regular files and directories may be uploaded', {path: rel, type: entry.type});
 					const parts = rel.split('/');
 					if (parts.some((part, i) => isIgnored(parts.slice(0, i + 1).join('/'), part))) throw new ToolError('UPLOAD_INVALID', 'Archive contains dependencies, cache or generated output', {path: rel});
 					const key = rel.normalize('NFC').toLowerCase();

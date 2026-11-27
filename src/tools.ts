@@ -5,8 +5,10 @@ import {toErrorPayload} from './errors.js';
 import type {Service, JobQuery} from './service.js';
 import {previewFields, videoFields, contactFields, glSchema} from './render-options.js';
 import {SERVER_NAME, SERVER_VERSION} from './version.js';
+import {GUIDE_TOPICS, guideInfo, normalizeTopic, readGuide} from './guide.js';
 
 export const TOOL_NAMES = [
+	'get_guide',
 	'get_server_info',
 	'prepare_project',
 	'list_compositions',
@@ -76,7 +78,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		{name: SERVER_NAME, version: SERVER_VERSION},
 		{
 			instructions:
-				'Remote Remotion renderer on a Mac. First call get_server_info and read fileTransfer for complete independent HTTP upload/download/delete instructions, current limits and examples. There are no MCP file-upload/download tools; only metadata and render control use MCP. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / render_contact_sheet / submit_render → query get_render_job until succeeded → download the artifact via its public HTTP downloadPath without Authorization and verify its sha256 on the client → cleanup_project when done. Status defaults to a small summary; request view:details for logs. Video supports inclusive frameRange, H.264 MP4 and ProRes MOV. Projects require package-lock.json. HTTP POST /projects uploads tar.gz projects and returns immutable project handles; shared paths are legacy. File bytes travel over separate HTTP routes and do not enter MCP results. Default delivery is download; output is a logical out/ path, not a write into the project. Explicit delivery:shared keeps legacy behavior. Artifact GET/HEAD needs no Bearer token or signed URL; do not extract MCP credentials for downloads. Project upload POST and artifact GET/HEAD need no authentication. MCP calls and project deletion still require Bearer authentication. tools/list includes frameRange, delivery and encoding options on submit_render, and view/waitMs on get_render_job; refresh cached tool definitions after reconnecting.',
+				'Before writing, packing or uploading a Remotion project, call get_guide with topic "contract" (what the project must contain and the rules its code must follow, with a working example) and topic "workflow" (the order of HTTP and tool calls, and what each error code means). Remote Remotion renderer on a Mac. Call get_server_info and read fileTransfer for complete independent HTTP upload/download/delete instructions, current limits and examples. There are no MCP file-upload/download tools; only metadata and render control use MCP. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / render_contact_sheet / submit_render → query get_render_job until succeeded → download the artifact via its public HTTP downloadPath without Authorization and verify its sha256 on the client → cleanup_project when done. Status defaults to a small summary; request view:details for logs. Video supports inclusive frameRange, H.264 MP4 and ProRes MOV. Projects require package-lock.json. HTTP POST /projects uploads tar.gz projects and returns immutable project handles; shared paths are legacy. File bytes travel over separate HTTP routes and do not enter MCP results. Default delivery is download; output is a logical out/ path, not a write into the project. Explicit delivery:shared keeps legacy behavior. Artifact GET/HEAD needs no Bearer token or signed URL; do not extract MCP credentials for downloads. Project upload POST and artifact GET/HEAD need no authentication. MCP calls and project deletion still require Bearer authentication. tools/list includes frameRange, delivery and encoding options on submit_render, and view/waitMs on get_render_job; refresh cached tool definitions after reconnecting.',
 		},
 	);
 	const wrap =
@@ -90,13 +92,34 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		};
 
 	server.registerTool(
+		'get_guide',
+		{
+			title: 'Usage guide for this server',
+			description: `Returns a usage guide topic as Markdown, written for clients of this MCP server. Topics: ${[...GUIDE_TOPICS].map(([topic, summary]) => `"${topic}" (${summary})`).join('; ')}. Read "contract" before writing or uploading a project.`,
+			inputSchema: z.strictObject({topic: z.string().min(1).max(100).describe(`One of: ${[...GUIDE_TOPICS.keys()].join(', ')}. Case and surrounding spaces are ignored.`)}),
+			outputSchema: {topic: z.string(), markdown: z.string()},
+			annotations: {readOnlyHint: true},
+		},
+		async ({topic}: {topic: string}): Promise<CallToolResult> => {
+			try {
+				const markdown = await readGuide(topic);
+				// Text content is the Markdown itself, so clients that ignore structuredContent read it directly.
+				return {content: [{type: 'text', text: markdown}], structuredContent: {topic: normalizeTopic(topic), markdown}};
+			} catch (err) {
+				return fail(err, (s) => service.redact(s));
+			}
+		},
+	);
+
+	server.registerTool(
 		'get_server_info',
 		{
 			title: 'Server and Mac environment status',
-			description: 'Reports service version, environment and limits. Read fileTransfer for the complete independent HTTP upload/download/delete contract: base URL resolution, authentication, tar.gz layout/exclusions, current limits, response fields, Range/resume, checksum verification, errors and curl/MCP examples. File bytes never pass through this tool.',
+			description: 'Reports service version, environment and limits. guide names the get_guide topics to read before writing a project. Read fileTransfer for the complete independent HTTP upload/download/delete contract: base URL resolution, authentication, tar.gz layout/exclusions, current limits, response fields, Range/resume, checksum verification, errors and curl/MCP examples. File bytes never pass through this tool.',
 			inputSchema: z.strictObject({}),
 			outputSchema: {
 				server: z.object({name: z.string(), version: z.string(), startedAt: z.string()}),
+				guide: z.object({tool: z.literal('get_guide'), readFirst: z.string(), topics: z.record(z.string(), z.string())}).describe('Where the usage guide is: call get_guide with each topic.'),
 				platform: z.object({os: z.string(), release: z.string(), arch: z.string()}).loose(),
 				toolchain: z.record(z.string(), z.unknown()),
 				browser: z.record(z.string(), z.unknown()),
@@ -119,14 +142,14 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 			},
 			annotations: {readOnlyHint: true},
 		},
-		wrap(() => service.serverInfo()),
+		wrap(async () => ({guide: guideInfo(), ...(await service.serverInfo())})),
 	);
 
 	server.registerTool(
 		'prepare_project',
 		{
 			title: 'Prepare the Mac environment for a project',
-			description: 'Snapshots the uploaded revision or legacy shared project, installs its dependencies on the Mac with npm ci (reused when package.json, package-lock.json and the Mac runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
+			description: 'The project must follow get_guide topic "contract" (npm lock file, required packages, one Remotion version). Snapshots the uploaded revision or legacy shared project, installs its dependencies on the Mac with npm ci (reused when package.json, package-lock.json and the Mac runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
 			inputSchema: z.strictObject({project, entry}),
 			outputSchema: submitOutput,
 		},

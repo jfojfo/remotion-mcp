@@ -47,4 +47,4 @@ A12 可用 `rg -n "/Users/[a-z]" README.md docs/*.json docs/launchd` 辅助检�
 - Linux 入口与网络路径：
 - 文档修订：
 
-本清单适用于 0.3.3。严格干净 Mac 首装尚未执行，状态保持 not_run；升级、缓存环境与 Linux HTTP 实测见 [验收摘要](../../docs/verification/README.md)。
+本清单适用于 0.4.0。严格干净 Mac 首装尚未执行，状态保持 not_run；升级、缓存环境与 Linux HTTP 实测见 [验收摘要](../../docs/verification/README.md)。

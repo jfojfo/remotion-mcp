@@ -1,6 +1,6 @@
 # remotion-mcp
 
-运行在 **Mac** 上的 Remotion MCP 服务，供 **Linux Agent** 上传 Remotion 工程、准备环境、预览和渲染，再通过 HTTP 下载校验过的成品。**当前版本 0.3.3，正常流程不需要共享目录或双方 Home 路径一致。**
+运行在 **Mac** 上的 Remotion MCP 服务，供 **Linux Agent** 上传 Remotion 工程、准备环境、预览和渲染，再通过 HTTP 下载校验过的成品。**当前版本 0.4.0，正常流程不需要共享目录或双方 Home 路径一致。**
 
 ```text
 Linux 本地工程 ──HTTP tar.gz 上传──▶ Mac 私有工程版本
@@ -37,7 +37,7 @@ npm run package -- --out=~/work/tools/remotion-mcp
 ~/work/tools/remotion-mcp/remotion-mcp --version
 ```
 
-`npm run package` 会先编译，再把 `dist/`、`helpers/` 和仅生产依赖（`npm ci --omit=dev`）放进 `<安装目录>/app/`，并写入启动器 `remotion-mcp`、客户端命令 `remotion-mcp-client` 和参考配置 `config.example.json`。
+`npm run package` 会先编译，再把 `dist/`、`helpers/`、`guide/` 和仅生产依赖（`npm ci --omit=dev`）放进 `<安装目录>/app/`，并写入启动器 `remotion-mcp`、客户端命令 `remotion-mcp-client` 和参考配置 `config.example.json`。
 
 **升级**：拉取新源码后再执行同一条 `npm run package -- --out=~/work/tools/remotion-mcp`，然后重启服务。这条命令只替换 `app/`、启动器和 `config.example.json`；`config.json`、`token`、`.remotion-mcp/` 和 `artifacts/` 保持不变。
 
@@ -212,6 +212,7 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 
 | 工具 | 同步/异步 | 用途 |
 | --- | --- | --- |
+| `get_guide` | 同步 | 返回给调用方看的使用说明（Markdown）：`contract` 工程规则与最小示例，`workflow` 调用顺序与错误处理 |
 | `get_server_info` | 同步 | 版本、实际 OS/CPU 架构、Node/npm、浏览器状态、存储（相对安装目录）、限制、恢复问题。不下载任何东西 |
 | `prepare_project` | 异步 | 快照工程 → Mac 上 `npm ci`（环境不变时复用）→ 确保浏览器可启动 |
 | `list_compositions` | 同步 | 用当前源码打包并返回合成 ID、尺寸、fps、时长（支持 `inputProps`） |
@@ -222,7 +223,14 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | `cancel_render_job` | 同步 | 取消排队任务，或停止运行中任务及其全部进程 |
 | `cleanup_project` | 同步 | 只删除该工程的 `.remotion-mcp/cache/projects/<id>/` |
 
-**工具发现**：当前版本 0.3.3，共 9 个工具。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
+**工具发现**：当前版本 0.4.0，共 10 个工具。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
+
+**自带使用说明**：调用方只连上 MCP 就能拿到完整用法，不依赖客户端另装 skill。server instructions 开头、`get_server_info.guide` 和 `prepare_project` 描述都指向 `get_guide`：
+
+- `contract`：上传的工程必须满足的规则（npm 锁文件、必需依赖、Remotion 版本一致、打包排除项、确定性渲染、素材、字体、`delayRender` 等），附一个可直接运行的最小工程。
+- `workflow`：打包 → 上传 → `prepare_project` → 查看 → 渲染 → 下载校验 → 清理的顺序，以及错误码与处理办法。
+
+正文在 [`guide/`](guide/)，由 `npm run package` 复制到 `app/guide/`。F27 会从 `contract` 中抽出示例、按 `workflow` 的 tar 命令打包上传并实际渲染，要求零 warning 且画面非空白。
 
 异步工具立即返回 `jobId`；用 `get_render_job` 轮询。任务状态：`queued → running → succeeded | failed | cancelled | interrupted`；阶段：`snapshot → install → bundle → render → verify → publish`（视具体任务）。
 
@@ -397,6 +405,13 @@ node scripts/seed-test-browser.mjs --zip /path/to/chrome-headless-shell-mac-arm6
 - 媒体校验使用工作副本中 Remotion 自带的 `ffprobe`/`ffmpeg`，Mac 上无需另装。
 - 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清 Mac 缓存；上传源码通过 DELETE 删除，托管产物按保留期清理。
 
+### 维护使用说明
+
+- 改服务端校验、参数或错误码时，同步修改 `guide/contract.md` / `guide/workflow.md`，每条说法对照代码或实测。
+- 升级验证用的 Remotion 版本时：对比上游 [remotion-dev/skills](https://github.com/remotion-dev/skills) 的变化，更新 `contract` 文首的版本、示例 `package.json` 和 F27 中的版本断言。
+- 新增 topic：在 `guide/` 加文件并登记到 `src/guide.ts` 的 `GUIDE_TOPICS`（F27 会检查两者一致）。
+- 改完运行 F27。
+
 ### 工具参数未刷新
 
-原始 `tools/list` 包含 `submit_render` 的 `frameRange`、`delivery`、编码参数，以及 `get_render_job` 的 `view`、`waitMs`、`sinceRevision` 等字段，概要说明也逐项列出参数。先通过 `get_server_info` 确认版本为 0.3.3，再重新连接并刷新工具列表；若仍缺字段，在新会话中核对实际连接地址和实例。定位时同时比较初始化版本与原始 `tools/list`，不要仅凭重连状态判断。
+原始 `tools/list` 包含 `submit_render` 的 `frameRange`、`delivery`、编码参数，以及 `get_render_job` 的 `view`、`waitMs`、`sinceRevision` 等字段，概要说明也逐项列出参数。先通过 `get_server_info` 确认版本为 0.4.0，再重新连接并刷新工具列表；若仍缺字段，在新会话中核对实际连接地址和实例。定位时同时比较初始化版本与原始 `tools/list`，不要仅凭重连状态判断。

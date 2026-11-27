@@ -1,6 +1,6 @@
 # 实现与验收
 
-适用版本：0.3.3。本文说明当前实现、功能编号和验收边界；使用方法见 [README](../README.md)，文件数据流见 [当前架构](architecture.md)，实际结果见 [验收摘要](verification/README.md)。
+适用版本：0.4.0。本文说明当前实现、功能编号和验收边界；使用方法见 [README](../README.md)，文件数据流见 [当前架构](architecture.md)，实际结果见 [验收摘要](verification/README.md)。
 
 ## 1. 当前范围与状态
 
@@ -84,6 +84,7 @@
 | [F24](../tests/features/F24-http-transfer.test.ts) | 无共享目录的 HTTP 工程与产物传输 | HTTP 上传工程、私有渲染、下载及独立校验 | — | 实际服务、HTTP、文件系统与渲染工具 |
 | [F25](../tests/features/F25-artifact-lifecycle.test.ts) | 托管产物生命周期 | 容量、过期、下载保护与崩溃恢复 | — | 实际文件系统与持久化记录 |
 | [F26](../tests/features/F26-public-download.test.ts) | 免认证工程上传与成品下载 | 公开 POST/GET/HEAD，上传客户端不读令牌；MCP 与源码删除仍认证 | — | 实际 HTTP 与文件系统 |
+| [F27](../tests/features/F27-guide.test.ts) | 自带使用说明 | 调用方只连 MCP 即可取得工程规则与流程，示例按文档路径实际渲染通过 | F24 | 真实 HTTP/MCP 与 Remotion |
 
 ## 5. 验收判定
 

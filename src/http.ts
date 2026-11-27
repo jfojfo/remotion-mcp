@@ -130,7 +130,14 @@ export const createHttpServer = (service: Service, config: ResolvedConfig, acces
 			} catch (err) {
 				const code = err instanceof ToolError ? err.code : 'TRANSFER_FAILED';
 				const status = code === 'ARTIFACT_NOT_FOUND' || code === 'PROJECT_NOT_FOUND' ? 404 : code === 'ARTIFACT_EXPIRED' ? 410 : code === 'DOWNLOAD_BUSY' || code === 'UPLOAD_BUSY' || code === 'PROJECT_BUSY' ? 409 : code === 'UPLOAD_TOO_LARGE' ? 413 : code === 'PROJECT_CAPACITY' || code === 'ARTIFACT_CAPACITY' ? 507 : code === 'ARTIFACT_UNAVAILABLE' ? 503 : 400;
-				if (!res.headersSent && !res.destroyed) sendJson(res, status, {error: code, message: service.redact((err as Error).message)});
+				if (!res.headersSent && !res.destroyed) {
+					// details names the offending path/dependency; same redaction as MCP error payloads.
+					let details: Record<string, unknown> | undefined;
+					if (err instanceof ToolError && Object.keys(err.details).length) {
+						try { details = JSON.parse(service.redact(JSON.stringify(err.details))); } catch { details = undefined; }
+					}
+					sendJson(res, status, {error: code, message: service.redact((err as Error).message), ...(details ? {details} : {})});
+				}
 				else if (!res.writableFinished) res.destroy();
 				return done(status, code);
 			}

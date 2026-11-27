@@ -734,14 +734,23 @@ export class Service {
 
 		const tmp = opTmpDir(this.config, job.projectId, job.jobId);
 		const run = async () => {
-			await fsp.mkdir(tmp, {recursive: true});
-			ctx.addRedactionRules([{from: tmp, to: '<job-tmp>'}]);
-			if (job.type === 'prepare') {
-				const result = await this.runPrepare(job, ref, tmp, ctx);
-				return {result, artifact: null};
+			try {
+				await fsp.mkdir(tmp, {recursive: true});
+				ctx.addRedactionRules([{from: tmp, to: '<job-tmp>'}]);
+				if (job.type === 'prepare') {
+					const result = await this.runPrepare(job, ref, tmp, ctx);
+					return {result, artifact: null};
+				}
+				const artifact = await this.runRender(job, ref, tmp, ctx, state);
+				return {result: this.store.get(job.jobId)?.result ?? null, artifact};
+			} finally {
+				await removeTreeQuiet(tmp);
 			}
-			const artifact = await this.runRender(job, ref, tmp, ctx, state);
-			return {result: this.store.get(job.jobId)?.result ?? null, artifact};
+		};
+		// Called in the same tick as finishJob: a caller that sees the terminal status can use
+		// the project at once (cleanup_project, list_compositions) without PROJECT_BUSY.
+		const releaseLock = () => {
+			if (this.locks.get(job.projectId)?.id === job.jobId) this.locks.delete(job.projectId);
 		};
 
 		void run()
@@ -764,6 +773,7 @@ export class Service {
 							},
 						});
 					}
+					releaseLock();
 				},
 				(err) => {
 					const payload = this.redactPayload(toErrorPayload(err), redactor());
@@ -781,14 +791,14 @@ export class Service {
 						log.append(`Error ${payload.code}: ${payload.message}`);
 						this.finishJob(job.jobId, 'failed', {error: payload, publishing: null});
 					}
+					releaseLock();
 				},
 			)
-			.finally(async () => {
-				await removeTreeQuiet(tmp);
+			.finally(() => {
+				releaseLock();
 				this.running.delete(job.jobId);
 				this.lastPersist.delete(job.jobId);
 				this.timings.delete(job.jobId);
-				if (this.locks.get(job.projectId)?.id === job.jobId) this.locks.delete(job.projectId);
 				resolveDone();
 				pruneLogs(this.config.storage.logsDir, this.config.logs.maxJobLogs, new Set([...this.running.keys(), ...this.queue]));
 				this.pump();

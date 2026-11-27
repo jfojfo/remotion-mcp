@@ -1,6 +1,6 @@
 # 当前架构与文件生命周期
 
-适用版本：0.3.3。部署与使用见 [README](../README.md)，功能及验收范围见 [实现与验收](implementation-plan.md)，实测结果见 [验收摘要](verification/README.md)。
+适用版本：0.4.0。部署与使用见 [README](../README.md)，功能及验收范围见 [实现与验收](implementation-plan.md)，实测结果见 [验收摘要](verification/README.md)。
 
 ## 数据流与职责
 
