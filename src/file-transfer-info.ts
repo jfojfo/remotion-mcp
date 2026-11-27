@@ -5,7 +5,7 @@ import {snapshotExclusions} from './snapshot.js';
 export const fileTransferInfo = (config: ResolvedConfig) => ({
 	transport: 'http' as const,
 	fileBytesInMcp: false as const,
-	baseUrl: 'Use the client-facing MCP endpoint with its trailing /mcp removed (and query/fragment removed). Keep any reverse-proxy prefix. Append the routes below to this base; do not replace the prefix or use a Mac-local address.',
+	baseUrl: 'Use the client-facing MCP endpoint with its trailing /mcp removed (and query/fragment removed). Keep any reverse-proxy prefix. Append the routes below to this base; do not replace the prefix or use a server-local address.',
 	baseUrlExample: {mcp: 'https://render.example/proxy/mcp', httpBase: 'https://render.example/proxy', upload: 'https://render.example/proxy/projects?name=demo'},
 	upload: {
 		method: 'POST',
@@ -20,7 +20,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 			allowedEntries: ['regular files', 'directories'],
 			rejectedEntries: ['symbolic links', 'hard links', 'absolute or traversal paths', 'duplicate or case-colliding paths', 'excluded files and directories'],
 			excludeBeforePacking: snapshotExclusions(),
-			dependencies: 'Self-contained npm project with package-lock.json. No workspaces/link/portal dependencies or local dependencies outside the project. Mac dependencies are installed by prepare_project; do not upload node_modules.',
+			dependencies: 'Self-contained npm project with package-lock.json. No workspaces/link/portal dependencies or local dependencies outside the project. Server dependencies are installed by prepare_project; do not upload node_modules.',
 		},
 		limits: {
 			maxCompressedBytes: config.snapshot.maxBytes,

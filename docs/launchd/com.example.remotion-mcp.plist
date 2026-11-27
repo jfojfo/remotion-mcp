@@ -4,7 +4,7 @@
   launchd agent for remotion-mcp installed in ~/work/tools/remotion-mcp (see README section 2).
   Replace /Users/YOUR_USER before use; launchd does not expand "~".
   The launcher reads config.json and token from its own directory and keeps runtime
-  data in .remotion-mcp/ there: keep that directory Mac-private, outside ~/work/project
+  data in .remotion-mcp/ there: keep that directory private to the server, outside ~/work/project
   and outside any shared or synced folder.
 -->
 <plist version="1.0">

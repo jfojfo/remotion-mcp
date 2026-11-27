@@ -1,17 +1,17 @@
 # remotion-mcp
 
-运行在 **Mac** 上的 Remotion MCP 服务，供 **Linux Agent** 上传 Remotion 工程、准备环境、预览和渲染，再通过 HTTP 下载校验过的成品。**当前版本 0.4.0，正常流程不需要共享目录或双方 Home 路径一致。**
+远程 Remotion MCP 服务：调用方（Agent）通过 HTTP 上传 Remotion 工程，服务端准备环境、预览和渲染，调用方再通过 HTTP 下载校验过的成品。服务端可运行在 macOS 或 Linux 上，调用方不限系统。**当前版本 0.4.0，正常流程不需要共享目录或双方 Home 路径一致。**
 
 ```text
-Linux 本地工程 ──HTTP tar.gz 上传──▶ Mac 私有工程版本
-Linux Agent ──MCP /mcp──▶ 环境准备、合成查询、渲染、状态、清理
-Linux 本地成品 ◀──HTTP /artifacts/...── Mac 私有已验证产物
+客户端本地工程 ──HTTP tar.gz 上传──▶ 服务端私有工程版本
+客户端 Agent ──MCP /mcp──▶ 环境准备、合成查询、渲染、状态、清理
+客户端本地成品 ◀──HTTP /artifacts/...── 服务端私有已验证产物
 ```
 
-使用与部署见本文；数据流和生命周期见 [当前架构](docs/architecture.md)，功能与验收范围见 [实现与验收](docs/implementation-plan.md)，实测结果见 [验收摘要](docs/verification/README.md)。
+使用与部署见本文；数据流和生命周期见 [当前架构](docs/architecture.md)，功能、验收范围及已知限制见 [实现与验收](docs/implementation-plan.md)。
 
 - 文件传输与 MCP 使用同一服务端口。工程 HTTP POST 和成品 GET/HEAD 均无需认证；MCP 和源码删除仍需 Bearer 认证。文件字节不进入 MCP JSON 或对话上下文。
-- Mac 用工程自己的 `package-lock.json` 安装依赖和使用工程本地 Remotion CLI。Linux 不需要安装 Remotion，双方都不需要全局 Remotion。
+- 服务端用工程自己的 `package-lock.json` 安装依赖和使用工程本地 Remotion CLI。客户端不需要安装 Remotion，双方都不需要全局 Remotion。
 - 上传得到不可变的 `upload:<project-id>/<revision>` 句柄。每次渲染也保存独立产物，相同 `output` 不覆盖历史产物。
 - 原 `~/work/project/...` 输入和 `delivery:"shared"` 输出保留为兼容模式；只有显式选择它们时才需要共享目录。`allowedRoots: []` 可关闭共享工程输入。
 
@@ -19,15 +19,15 @@ Linux 本地成品 ◀──HTTP /artifacts/...── Mac 私有已验证产物
 
 | 项 | 要求 |
 | --- | --- |
-| Mac | macOS（Apple Silicon 或 Intel），服务进程以普通用户运行 |
+| 服务端 | macOS（Apple Silicon 或 Intel）或 Linux（已在 arm64 上测试），服务进程以普通用户运行。Linux 需安装 Chrome Headless Shell 依赖的系统库（见 Remotion 文档 “Linux Dependencies”）。不支持 Windows |
 | Node.js | **≥ 22**（已用 Node 24 验证），附带 npm（已用 npm 11 验证） |
 | 网络 | 首次准备工程需访问 npm registry；托管浏览器（Chrome Headless Shell）首次需从 Remotion 下载，也可配置本机 Chrome |
 | 工程 | 根目录有 `package.json` **和 `package-lock.json`**；声明 `remotion`、`@remotion/cli`、`react`、`react-dom`；所有 `@remotion/*` 版本与 `remotion` 一致（已用 4.0.541 验证）；只支持 npm |
-| Linux | Node ≥22 的上传/下载客户端，以及支持 Streamable HTTP 和自定义请求头的 MCP Client |
+| 客户端 | 任意系统：Node ≥22 的上传/下载客户端（或 curl + tar），以及支持 Streamable HTTP 和自定义请求头的 MCP Client |
 
 ## 2. 安装
 
-服务打包成一个**独立安装目录**，与源码分开：启动器、代码、配置、令牌和运行数据都在这个目录里，不再使用 `~/Library` 下的工作目录。在 Mac 上用任意源码目录打包（下文源码在 `~/src/remotion-mcp`，安装目录为 `~/work/tools/remotion-mcp`）：
+服务打包成一个**独立安装目录**，与源码分开：启动器、代码、配置、令牌和运行数据都在这个目录里。在服务端主机上用任意源码目录打包（下文源码在 `~/src/remotion-mcp`，安装目录为 `~/work/tools/remotion-mcp`）：
 
 ```bash
 git clone <本仓库地址> ~/src/remotion-mcp
@@ -41,23 +41,23 @@ npm run package -- --out=~/work/tools/remotion-mcp
 
 **升级**：拉取新源码后再执行同一条 `npm run package -- --out=~/work/tools/remotion-mcp`，然后重启服务。这条命令只替换 `app/`、启动器和 `config.example.json`；`config.json`、`token`、`.remotion-mcp/` 和 `artifacts/` 保持不变。
 
-启动器用 `PATH` 上的 `node`（≥ 22）运行服务，也可以用环境变量 `REMOTION_MCP_NODE` 指定 Node 的绝对路径。服务也用这个 Node 和它旁边的 npm 运行 `npm ci`、工程自带的 Remotion CLI 和辅助脚本，所以没有做成单个二进制文件。Node 升级后，Mac 端环境键会变化，各工程需要重新执行 `prepare_project`。
+启动器用 `PATH` 上的 `node`（≥ 22）运行服务，也可以用环境变量 `REMOTION_MCP_NODE` 指定 Node 的绝对路径。服务也用这个 Node 和它旁边的 npm 运行 `npm ci`、工程自带的 Remotion CLI 和辅助脚本，所以没有做成单个二进制文件。Node 升级后，服务端环境键会变化，各工程需要重新执行 `prepare_project`。
 
 ## 3. 安装目录
 
 ```text
 ~/work/tools/remotion-mcp/
-├── remotion-mcp                启动器（launchd 指向它）
+├── remotion-mcp                启动器（后台服务指向它）
 ├── remotion-mcp-client         上传工程、下载成品的客户端命令
 ├── artifacts/<project-id>/<job-id>/out/...  已校验成品（不随 cache 清理）
 ├── config.json                 配置（你创建，chmod 600）
 ├── token                       Bearer 令牌（你创建，chmod 600）
 ├── config.example.json         参考配置（升级时更新）
-├── service.log                 launchd 日志（见 5.2）
+├── service.log                 macOS launchd 日志（见 5.2）
 ├── app/                        服务代码与生产依赖（升级时整体替换）
 └── .remotion-mcp/              运行数据，由服务创建
     ├── cache/                      可再生成，可整体删除（服务停止时）
-    │   ├── projects/<project-id>/  每个工程：workspaces/<环境键>/（Mac node_modules）、tmp/
+    │   ├── projects/<project-id>/  每个工程：workspaces/<环境键>/（服务端 node_modules）、tmp/
     │   └── browsers/<平台-架构>/     所有工程共用的托管浏览器
     └── data/                       需要保留
         ├── endpoint.json           实际监听地址
@@ -72,8 +72,8 @@ npm run package -- --out=~/work/tools/remotion-mcp
 
 **选择安装目录时必须满足：**
 
-1. **Mac 私有**：不能位于共享工程根（如 `~/work/project`）之内——服务检测到会拒绝启动（字段 `workingDirectory`）。
-2. **不被共享或同步**：不要放进 SMB/NFS 导出目录、iCloud Drive、Dropbox 等同步目录；`cache/` 内是 Mac 平台二进制，不能被 Linux 使用。建议把 `.remotion-mcp/cache/` 排除在备份之外（`tmutil addexclusion <路径>`）。
+1. **服务端私有**：不能位于共享工程根（如 `~/work/project`）之内——服务检测到会拒绝启动（字段 `workingDirectory`）。
+2. **不被共享或同步**：不要放进 SMB/NFS 导出目录、iCloud Drive、Dropbox 等同步目录；`cache/` 内是服务端平台的二进制，不能给其他机器使用。建议把 `.remotion-mcp/cache/` 排除在备份之外（macOS 可用 `tmutil addexclusion <路径>`）。
 3. **祖先目录没有 `node_modules`**：否则工程构建可能解析到它（`get_server_info` 的 `storage.warnings` 会提示）。
 
 开发时也可以在源码目录直接运行 `node dist/index.js`：这时以**当前工作目录**为基准，配置文件在 `./.remotion-mcp/data/config.json`，没有 `./token` 的默认值（自动化测试使用这种方式）。
@@ -84,13 +84,13 @@ npm run package -- --out=~/work/tools/remotion-mcp
 
 MCP 调用和源码删除需要 Bearer Token（≥ 16 字符），工程上传和成品下载不需要认证。服务启动仍须配置令牌，从环境变量 `REMOTION_MCP_TOKEN` 或权限为 `600` 的文件读取。令牌不会出现在日志或响应中。
 
-Mac 端令牌放在安装目录的 `token` 中（`config.json` 未设置 `tokenFile` 时默认读取它）：
+服务端令牌放在安装目录的 `token` 中（`config.json` 未设置 `tokenFile` 时默认读取它）：
 
 ```bash
 (umask 077; openssl rand -hex 32 > ~/work/tools/remotion-mcp/token)
 ```
 
-Linux 端放在 `~/.config/remotion-mcp/token`（`mkdir -m 700 -p ~/.config/remotion-mcp`，`chmod 600`），用安全方式从 Mac 复制。令牌不要放进共享目录或仓库。更换令牌时覆盖两端文件并重启服务即可。
+客户端放在 `~/.config/remotion-mcp/token`（`mkdir -m 700 -p ~/.config/remotion-mcp`，`chmod 600`），用安全方式从服务端复制。令牌不要放进共享目录或仓库。更换令牌时覆盖两端文件并重启服务即可。
 
 ### 4.2 `config.json`
 
@@ -114,7 +114,7 @@ chmod 600 config.json
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `host` | `127.0.0.1` | 监听地址。Linux 通过 SSH 隧道或反向代理接入（见 4.3） |
+| `host` | `127.0.0.1` | 监听地址。其他机器通过 SSH 隧道或反向代理接入（见 4.3） |
 | `port` | `9005` | 监听端口（0 = 随机，实际端口写入 `endpoint.json`） |
 | `allowedRoots` | `["~/work/project"]` | 兼容模式允许的共享工程根；只用上传模式时可设 `[]` |
 | `defaultDelivery` | `"download"` | 默认托管下载；`"shared"` 仅供旧流程迁移 |
@@ -134,19 +134,19 @@ chmod 600 config.json
 
 ### 4.3 网络入口
 
-服务监听 `127.0.0.1:9005`。给 Linux 访问时选择其一：
+服务监听 `127.0.0.1:9005`。给其他机器访问时选择其一：
 
-- SSH 隧道：在 Linux 上执行以下命令并保持运行，随后 Linux 客户端使用 `http://127.0.0.1:9005/mcp`：
+- SSH 隧道：在客户端机器上执行以下命令并保持运行，随后客户端使用 `http://127.0.0.1:9005/mcp`：
 
   ```bash
-  ssh -N -L 127.0.0.1:9005:127.0.0.1:9005 YOUR_USER@<mac-host>
+  ssh -N -L 127.0.0.1:9005:127.0.0.1:9005 YOUR_USER@<server-host>
   ```
 
-- TLS 入口：由 Mac 上的反向代理（如 Caddy、nginx）提供 HTTPS，将 `/mcp`、`/projects`、`/artifacts/...` 转发到本机 9005 端口，并保留一致的代理路径前缀；Linux 客户端使用代理的 HTTPS 地址。
+- TLS 入口：由服务端主机上的反向代理（如 Caddy、nginx）提供 HTTPS，将 `/mcp`、`/projects`、`/artifacts/...` 转发到本机 9005 端口，并保留一致的代理路径前缀；客户端使用代理的 HTTPS 地址。
 
-`127.0.0.1` 指运行客户端的那台机器；Linux 使用此地址时，必须先建立隧道。不要把端口直接暴露到公网。
+`127.0.0.1` 指运行客户端的那台机器；客户端与服务端不在同一台机器时，必须先建立隧道。不要把端口直接暴露到公网。
 
-## 5. 启动与停止（Mac）
+## 5. 启动与停止
 
 ### 5.1 前台运行
 
@@ -158,9 +158,11 @@ curl http://127.0.0.1:9005/healthz
 
 `Ctrl-C`（SIGINT）或 SIGTERM 会优雅停止：排队和运行中的任务被标记为 `interrupted`，渲染进程被终止。
 
-### 5.2 后台服务（launchd）
+### 5.2 后台服务
 
-模板见 [`docs/launchd/com.example.remotion-mcp.plist`](docs/launchd/com.example.remotion-mcp.plist)。launchd 不展开 `~`，请把其中的 `/Users/YOUR_USER` 替换为实际值；`PATH` 中要能找到 Node（`which node`），或设置 `REMOTION_MCP_NODE`。模板设置 `ProcessType` 为 `Interactive`，请保留：设为 `Background` 或不设置时，launchd 会限制服务及其启动的 npm、打包、Chrome 进程的 CPU 和 I/O。实测一次冷启动的合成查询从约 5 s 变成约 60 s，会超过 MCP 客户端常见的 60 s 请求超时。
+**Linux**：用 systemd（用户服务）等进程管理器直接运行启动器 `<安装目录>/remotion-mcp` 即可，启动器自行定位配置和运行数据；停止时发送 SIGTERM，本项目不提供 systemd 模板。
+
+**macOS（launchd）**：以下配置仅用于 macOS。模板见 [`docs/launchd/com.example.remotion-mcp.plist`](docs/launchd/com.example.remotion-mcp.plist)。launchd 不展开 `~`，请把其中的 `/Users/YOUR_USER` 替换为实际值；`PATH` 中要能找到 Node（`which node`），或设置 `REMOTION_MCP_NODE`。模板设置 `ProcessType` 为 `Interactive`，请保留：设为 `Background` 或不设置时，launchd 会限制服务及其启动的 npm、打包、Chrome 进程的 CPU 和 I/O。实测一次冷启动的合成查询从约 5 s 变成约 60 s，会超过 MCP 客户端常见的 60 s 请求超时。
 
 ```bash
 mkdir -p ~/Library/LaunchAgents
@@ -177,9 +179,9 @@ tail -f ~/work/tools/remotion-mcp/service.log                                   
 
 **重启不会自动续跑任务**：重启前排队或运行中的任务变为 `interrupted`（错误码 `INTERRUPTED`），需要重新提交；已完成的任务及成品摘要可继续查询。
 
-## 6. Linux 端接入
+## 6. 客户端接入
 
-无需挂载共享目录。按 §4.3 建立 SSH 隧道或使用已有安全入口，再在 Linux MCP Client 中添加 HTTP 服务（使用代理时替换地址）。代理须同时转发 `/mcp`、`/projects` 和 `/artifacts/`，支持大文件上传、下载及 Range 请求：
+无需挂载共享目录。按 §4.3 建立 SSH 隧道或使用已有安全入口，再在 MCP Client 中添加 HTTP 服务（使用代理时替换地址）。代理须同时转发 `/mcp`、`/projects` 和 `/artifacts/`，支持大文件上传、下载及 Range 请求：
 
 ```json
 {
@@ -214,7 +216,7 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | --- | --- | --- |
 | `get_guide` | 同步 | 返回给调用方看的使用说明（Markdown）：`contract` 工程规则与最小示例，`workflow` 调用顺序与错误处理 |
 | `get_server_info` | 同步 | 版本、实际 OS/CPU 架构、Node/npm、浏览器状态、存储（相对安装目录）、限制、恢复问题。不下载任何东西 |
-| `prepare_project` | 异步 | 快照工程 → Mac 上 `npm ci`（环境不变时复用）→ 确保浏览器可启动 |
+| `prepare_project` | 异步 | 快照工程 → 服务端 `npm ci`（环境不变时复用）→ 确保浏览器可启动 |
 | `list_compositions` | 同步 | 用当前源码打包并返回合成 ID、尺寸、fps、时长（支持 `inputProps`） |
 | `render_still` | 异步 | 渲染单帧 PNG，解码校验后保存为可下载产物 |
 | `render_contact_sheet` | 异步 | 一次浏览器渲染 1–24 帧，按请求顺序生成带帧号/秒数的 PNG 拼图 |
@@ -236,14 +238,14 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 
 ### 7.1 一次完整制作（无共享目录）
 
-Linux 客户端使用同一仓库的独立本地副本，执行 `npm ci && npm run build`，然后运行 `node dist/client.js`；也可使用打包目录的 `remotion-mcp-client`。不要跨 Mac/Linux 复用 node_modules。
+客户端使用同一仓库的独立本地副本，执行 `npm ci && npm run build`，然后运行 `node dist/client.js`；也可使用打包目录的 `remotion-mcp-client`。不要在服务端和客户端之间复用 node_modules。
 
 ```bash
 export REMOTION_MCP_URL=http://127.0.0.1:9005/mcp
 node dist/client.js upload ~/videos/demo --name=demo
 ```
 
-客户端会按快照规则排除 node_modules、.git、缓存、根目录 out/build/dist，打包源码、依赖清单/锁文件和 public 素材。上传只接受自包含的 tar.gz，package.json 和 package-lock.json 在包根；不接受符号链接、硬链接、越界/重复/大小写冲突路径。压缩包、展开内容和文件数量受 snapshot 配置限制。上传工程是可信代码，会在 Mac 执行安装和工程配置；工作副本不是代码沙箱。
+客户端会按快照规则排除 node_modules、.git、缓存、根目录 out/build/dist，打包源码、依赖清单/锁文件和 public 素材。上传只接受自包含的 tar.gz，package.json 和 package-lock.json 在包根；不接受符号链接、硬链接、越界/重复/大小写冲突路径。压缩包、展开内容和文件数量受 snapshot 配置限制。上传工程是可信代码，会在服务端执行安装和工程配置；工作副本不是代码沙箱。
 
 响应中的 `project` 如 `upload:demo-<hash>/<revision>`，原样用于后续 MCP 请求：
 
@@ -266,7 +268,7 @@ node dist/client.js pull job_… --output=~/videos/demo/final.mp4 --overwrite
 
 客户端下载到同目录的隐藏 partial，支持断点续传，核对字节数和 SHA-256 后才提交本地目标；默认拒绝覆盖。下载失败可以重试，不需要重新渲染。相同输出名的不同任务有不同 URL，旧任务仍能下载其原始内容。不要把下载目标设回 virtiofs 后又要求另一端立即可见。
 
-修改源码后，用相同 --name 再上传；得到新 revision，旧版本不变，package.json/锁文件和 Mac 运行环境不变时可复用原工程依赖，不必反复 prepare。同一版本重复上传返回同一固定版本。上传源码不会自动过期；用下列命令删除不用的源码版本（忙碌时拒绝），不影响已有产物或历史任务：
+修改源码后，用相同 --name 再上传；得到新 revision，旧版本不变，package.json/锁文件和服务端运行环境不变时可复用原工程依赖，不必反复 prepare。同一版本重复上传返回同一固定版本。上传源码不会自动过期；用下列命令删除不用的源码版本（忙碌时拒绝），不影响已有产物或历史任务：
 
 ```bash
 node dist/client.js delete-project 'upload:demo-<hash>/<revision>'
@@ -283,9 +285,9 @@ node dist/client.js delete-project 'upload:demo-<hash>/<revision>'
 | GET /artifacts/<project-id>/<job-id>/<output> | 无需认证的流式下载；支持单段 Range、ETag/If-Range |
 | HEAD /artifacts/<project-id>/<job-id>/<output> | 无需认证；返回大小、类型、摘要 ETag，不返回文件内容 |
 
-产物保存期限默认 7 天，容量上限默认 20 GiB；上传源码另有 20 GiB 上限。容量不足明确失败，不会自动淘汰仍在保留期的成品；下载一次不会删除。过期返回 410、未知产物 404、暂不可用 503、并发繁忙 409、容量不足 507。下载链接不含令牌，也不会公开 Mac 绝对路径。
+产物保存期限默认 7 天，容量上限默认 20 GiB；上传源码另有 20 GiB 上限。容量不足明确失败，不会自动淘汰仍在保留期的成品；下载一次不会删除。过期返回 410、未知产物 404、暂不可用 503、并发繁忙 409、容量不足 507。下载链接不含令牌，也不会公开服务端绝对路径。
 
-兼容旧模式时，可继续传 `project:"~/work/project/demo"`。默认仍保存为 HTTP 下载产物；选择 `delivery:"shared"` 才写回工程 out/，此时才允许 overwrite:true。旧流程也可显式配置 `defaultDelivery:"shared"`；此配置下上传工程须在请求中指定 `delivery:"download"`。旧 virtiofs 覆盖失败结论见 [验收摘要](docs/verification/README.md#已知限制与未验证项)，HTTP 流程成功不改变该历史结论。
+兼容旧模式时，可继续传 `project:"~/work/project/demo"`。默认仍保存为 HTTP 下载产物；选择 `delivery:"shared"` 才写回工程 out/，此时才允许 overwrite:true。旧流程也可显式配置 `defaultDelivery:"shared"`；此配置下上传工程须在请求中指定 `delivery:"download"`。共享目录在跨主机文件系统（如 virtiofs）上可能读到旧内容，见 [已知限制](docs/implementation-plan.md#已知限制与未验证项)。
 
 ### 无需凭据的成品下载
 
@@ -342,7 +344,7 @@ curl --fail --location \
 
 ### 7.4 错误
 
-失败时返回 `{"error": {"code", "message", "details"}}`（工具调用 `isError: true`，或任务记录的 `error`）。日志与错误中的路径已转换为工程相对路径或 `.remotion-mcp/...`，不会暴露 Mac 绝对路径和令牌。
+失败时返回 `{"error": {"code", "message", "details"}}`（工具调用 `isError: true`，或任务记录的 `error`）。日志与错误中的路径已转换为工程相对路径或 `.remotion-mcp/...`，不会暴露服务端绝对路径和令牌。
 
 ## 8. 故障定位
 
@@ -352,9 +354,9 @@ curl --fail --location \
 | HTTP 403 | 请求带有未列入 `allowedOrigins` 的 Origin |
 | `PROJECT_PATH_NOT_ALLOWED` / `PROJECT_PATH_INVALID` | 路径不是 `~/work/project/<name>` 形式，或经符号链接跳出了共享根 |
 | `PROJECT_LOCK_REQUIRED` | 工程缺少 `package-lock.json`：在工程中执行 `npm install` 生成并提交 |
-| `DEPENDENCY_INSTALL_FAILED` | 看 `details.reason`：`lock_mismatch`（锁文件与 package.json 不同步，重新 `npm install`）、`platform_unsupported`（依赖不支持 macOS/该架构）、`network`（registry 不可达/代理）、`disk_full`、`npm_failed`；`details.log` 有 npm 输出 |
+| `DEPENDENCY_INSTALL_FAILED` | 看 `details.reason`：`lock_mismatch`（锁文件与 package.json 不同步，重新 `npm install`）、`platform_unsupported`（依赖不支持服务端的系统或架构）、`network`（registry 不可达/代理）、`disk_full`、`npm_failed`；`details.log` 有 npm 输出 |
 | `REMOTION_VERSION_MISMATCH` | `@remotion/*` 与 `remotion` 版本不一致：统一版本后重新 `prepare_project` |
-| `PROJECT_NOT_READY` | 尚未准备，或 `package.json`/锁文件/Mac 的 Node 已变化，或缓存被清理：调用 `prepare_project` |
+| `PROJECT_NOT_READY` | 尚未准备，或 `package.json`/锁文件/服务端的 Node 已变化，或缓存被清理：调用 `prepare_project` |
 | `PROJECT_BUSY` | 该工程有排队或运行中的操作（`details.jobIds`）；等待完成或取消后再试 |
 | `BROWSER_UNAVAILABLE` | 托管浏览器下载失败或配置的浏览器无法启动；看 `details.reason`，可设置 `browserExecutable` 为本机 Chrome |
 | `BUNDLE_FAILED` | 语法错误或缺失 import；`details.diagnostics` 给出 `src/xxx.tsx:行:列` |
@@ -366,11 +368,11 @@ curl --fail --location \
 | `INTERRUPTED` | 服务重启或停止；重新提交 |
 | `get_server_info.recoveryIssues` 非空 | 重启后有遗留进程无法确认已停止，相关工程保持忙碌直到进程退出（每 10 秒重试） |
 
-更多细节：`get_render_job` 的日志（`log`）、`.remotion-mcp/data/logs/<jobId>.log`，以及 launchd 的 `service.log`。
+更多细节：`get_render_job` 的日志（`log`）、`.remotion-mcp/data/logs/<jobId>.log`，以及后台服务的日志（macOS launchd 为 `service.log`）。
 
 ## 9. 清理
 
-- `cleanup_project` 只删除该工程在 Mac 上的可再生成数据（工作副本、`node_modules`、临时文件）。**不删除**：上传源码、托管成品、共享工程中的任何文件（包括 `out/` 成品）、其他工程的缓存、共用浏览器、任务记录和日志。
+- `cleanup_project` 只删除该工程在服务端的可再生成数据（工作副本、`node_modules`、临时文件）。**不删除**：上传源码、托管成品、共享工程中的任何文件（包括 `out/` 成品）、其他工程的缓存、共用浏览器、任务记录和日志。
 - 结果：`cleaned`（含 `reclaimedBytes`，为删除的普通文件逻辑大小之和）、`nothing_to_clean`、`partial`（`failures` 列出无法删除的项，环境已标记为未就绪）。
 - 工程有排队或运行中的任务时返回 `PROJECT_BUSY`，不做任何删除；从未使用过的工程返回 `PROJECT_NOT_FOUND`。
 - **清理后需要重新 `prepare_project`** 才能查询或渲染；旧任务及其成品摘要仍可查询。
@@ -386,24 +388,24 @@ REMOTION_DOWNLOAD_BASE=http://<host>:9005 F26_ARTIFACT_RECORD=docs/verification/
 REMOTION_MCP_TOKEN_FILE=~/.config/remotion-mcp/token npm run test:e2e:shared # 旧共享目录流程，保留 virtiofs 失败复现
 ```
 
-浏览器准备脚本默认联网下载。若下载因网络中断而失败，可在可用网络取得完整的 Chrome Headless Shell ZIP，传到 Mac 后导入（必须匹配 Mac 的 CPU 架构；文件名应含实际浏览器版本号）：
+浏览器准备脚本默认联网下载。若下载因网络中断而失败，可在可用网络取得完整的 Chrome Headless Shell ZIP，传到运行测试的机器后导入（必须匹配该机器的系统和 CPU 架构，如 `mac-arm64`、`linux64`；文件名应含实际浏览器版本号）：
 
 ```bash
 node scripts/seed-test-browser.mjs --zip /path/to/chrome-headless-shell-mac-arm64-VERSION.zip
 ```
 
-导入只准备测试缓存；服务的浏览器仍由 `browserExecutable` 配置决定。导入缓存后的测试不验证首次联网下载；可用 `REMOTION_MCP_TEST_BROWSER_DOWNLOAD=1 npm run test:feature -- F09` 单独验证下载。服务下载失败时，也可按 §4.2 将 `browserExecutable` 设为本机 Chrome（如 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`），再重新启动服务并调用 `prepare_project`。
+导入只准备测试缓存；服务的浏览器仍由 `browserExecutable` 配置决定。导入缓存后的测试不验证首次联网下载；可用 `REMOTION_MCP_TEST_BROWSER_DOWNLOAD=1 npm run test:feature -- F09` 单独验证下载。服务下载失败时，也可按 §4.2 将 `browserExecutable` 设为本机 Chrome（macOS 如 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，Linux 如 `/usr/bin/google-chrome`），再重新启动服务并调用 `prepare_project`。
 
-测试沙箱位于 `<系统临时目录>/remotion-mcp-tests`（不在仓库内，避免模块解析到仓库的 `node_modules`）。每次运行在 `docs/verification/<run-id>/` 写入 `feature-results.json`、`environment.json`、`commands-and-results.md`、`artifacts.json`。状态只有 `not_run/passed/failed/blocked`：需要真实 Mac 或跨主机环境的 feature 在其他环境下记为 `blocked`，依赖未通过的 feature 也不会记为通过。F22 的文档验收清单见 [`tests/acceptance/F22-documentation.md`](tests/acceptance/F22-documentation.md)。
+测试沙箱位于 `<系统临时目录>/remotion-mcp-tests`（不在仓库内，避免模块解析到仓库的 `node_modules`）。每次运行在 `docs/verification/<run-id>/` 写入 `feature-results.json`、`environment.json`、`commands-and-results.md`、`artifacts.json`。状态只有 `not_run/passed/failed/blocked`：需要跨主机或按文档人工操作的 feature 在单机自动测试中记为 `blocked`，依赖未通过的 feature 也不会记为通过。F22 的文档验收清单见 [`tests/acceptance/F22-documentation.md`](tests/acceptance/F22-documentation.md)。
 
-当前线上版本、HTTP 全流程、渲染及生命周期的实测结果见 [验收摘要](docs/verification/README.md)。运行报告可在核对后合并到摘要，清理重复日志和临时脚本；保留实际版本、结果及未验证边界。
+`docs/verification/` 是本机运行记录，不纳入版本库（见 `.gitignore`）。
 
 ## 11. 实现说明
 
 - 合成查询：Remotion CLI 没有机器可读的合成列表输出，因此 `list_compositions` 在工作副本中用**工程本地**的 `@remotion/renderer`（随 `@remotion/cli` 安装）执行 `getCompositions`；打包和渲染仍使用工程本地 CLI（`remotion bundle/still/render`）。
 - 浏览器检查：以 CDP 打开一个真实页面并执行脚本来确认浏览器可用（Chrome Headless Shell 不支持 `--dump-dom`）。
-- 媒体校验使用工作副本中 Remotion 自带的 `ffprobe`/`ffmpeg`，Mac 上无需另装。
-- 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清 Mac 缓存；上传源码通过 DELETE 删除，托管产物按保留期清理。
+- 媒体校验使用工作副本中 Remotion 自带的 `ffprobe`/`ffmpeg`，服务端无需另装。
+- 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清服务端缓存；上传源码通过 DELETE 删除，托管产物按保留期清理。
 
 ### 维护使用说明
 

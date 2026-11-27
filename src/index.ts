@@ -14,7 +14,7 @@ Installed release (scripts/package.mjs): everything lives in the install directo
 that holds the remotion-mcp launcher:
   config.json            configuration (chmod 600)
   token                  Bearer token, used when config.json sets no tokenFile (chmod 600)
-  .remotion-mcp/         workspaces, Mac node_modules, browsers, job state, logs
+  .remotion-mcp/         workspaces, server node_modules, browsers, job state, logs
   app/                   service code, replaced on upgrade
   artifacts/             private, immutable deliverables served over HTTP
   remotion-mcp-client    project upload and artifact download command

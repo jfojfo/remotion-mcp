@@ -13,7 +13,7 @@ const ID = /^job_[a-z0-9]+_[a-f0-9]+$/;
 const PROJECT = /^[A-Za-z0-9_-]+-[a-f0-9]{12}$/;
 export const encodeArtifactPath = (rel: string) => '/artifacts/' + rel.split('/').map(encodeURIComponent).join('/');
 
-/** Immutable, Mac-private deliverables. Project cache cleanup never touches this store. */
+/** Immutable, server-private deliverables. Project cache cleanup never touches this store. */
 export class ArtifactStore {
 	private records = new Map<string, ArtifactRecord>();
 	private active = new Map<string, number>();

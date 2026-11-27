@@ -118,7 +118,7 @@ export const probeToolchain = async (config: ResolvedConfig): Promise<Toolchain>
 
 export const requireToolchain = (tc: Toolchain) => {
 	if (tc.node.status !== 'available' || tc.npm.status !== 'available') {
-		throw new ToolError('TOOLCHAIN_UNAVAILABLE', 'Node.js or npm is not usable on the Mac', {
+		throw new ToolError('TOOLCHAIN_UNAVAILABLE', 'Node.js or npm is not usable on the server', {
 			node: tc.node,
 			npm: tc.npm,
 		});

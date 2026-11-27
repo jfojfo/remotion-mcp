@@ -566,7 +566,7 @@ export class Service {
 				npm: tc.npm,
 				projectRenderCli: {
 					source: 'project-local',
-					description: 'Each project renders with node_modules/@remotion/cli from its own Mac workspace, installed by prepare_project from package-lock.json',
+					description: 'Each project renders with node_modules/@remotion/cli from its own server workspace, installed by prepare_project from package-lock.json',
 				},
 				globalRemotionCli: globalCli,
 			},

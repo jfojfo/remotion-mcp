@@ -77,19 +77,21 @@ describe('F09 browser management', () => {
 		});
 		expect(sub.isError, sub.text).toBe(false);
 		const state = JSON.parse(fs.readFileSync(path.join(sb.serviceDir, '.remotion-mcp', 'data', 'state', 'browser.json'), 'utf8'));
-		let sawFlag = false;
+		// The CLI gets the job's GPU-instrumenting launcher, which starts the managed browser itself.
+		let sawFlag = false, sawBrowser = false;
 		const deadline = Date.now() + 120_000;
-		while (Date.now() < deadline) {
-			const ps = execFileSync('ps', ['-eo', 'args'], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024});
-			const line = ps.split('\n').find((l) => l.includes('remotion-cli.js') && l.includes(' still '));
+		while (Date.now() < deadline && !(sawFlag && sawBrowser)) {
+			const ps = execFileSync('ps', ['-eo', 'args'], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}).split('\n');
+			const line = ps.find((l) => l.includes('remotion-cli.js') && l.includes(' still '));
 			if (line) {
-				expect(line).toContain(`--browser-executable=${state.executable}`);
+				expect(line).toMatch(/--browser-executable=\S+\/browser-launcher\.cjs(\s|$)/);
 				sawFlag = true;
-				break;
 			}
+			if (ps.some((l) => l.startsWith(state.executable + ' '))) sawBrowser = true;
 			await new Promise((r) => setTimeout(r, 100));
 		}
-		expect(sawFlag).toBe(true);
+		expect(sawFlag, 'remotion still was not seen with the browser launcher').toBe(true);
+		expect(sawBrowser, `managed browser ${state.executable} was not seen running`).toBe(true);
 		const {job} = await waitForJob(client, sub.data.jobId);
 		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
 		const projects = path.join(sb.serviceDir, '.remotion-mcp', 'cache', 'projects');

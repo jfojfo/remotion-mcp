@@ -23,7 +23,7 @@ export const TOOL_NAMES = [
 const project = z
 	.string()
 	.min(3)
-	.describe('Immutable uploaded project handle returned by HTTP POST /projects or the client upload command (upload:<id>/<revision>). Call get_server_info and read fileTransfer for upload/download routes, authentication, archive requirements, limits and examples. Also accepts a legacy Home-relative shared project path, e.g. "~/work/project/demo"; only legacy paths are resolved against the Mac account\'s Home.');
+	.describe('Immutable uploaded project handle returned by HTTP POST /projects or the client upload command (upload:<id>/<revision>). Call get_server_info and read fileTransfer for upload/download routes, authentication, archive requirements, limits and examples. Also accepts a legacy Home-relative shared project path, e.g. "~/work/project/demo"; only legacy paths are resolved against the server account\'s Home.');
 const entry = z.string().min(1).describe('Entry file relative to the project root, e.g. "src/index.ts".');
 const inputProps = z
 	.record(z.string(), z.unknown())
@@ -78,7 +78,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		{name: SERVER_NAME, version: SERVER_VERSION},
 		{
 			instructions:
-				'Before writing, packing or uploading a Remotion project, call get_guide with topic "contract" (what the project must contain and the rules its code must follow, with a working example) and topic "workflow" (the order of HTTP and tool calls, and what each error code means). Remote Remotion renderer on a Mac. Call get_server_info and read fileTransfer for complete independent HTTP upload/download/delete instructions, current limits and examples. There are no MCP file-upload/download tools; only metadata and render control use MCP. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / render_contact_sheet / submit_render → query get_render_job until succeeded → download the artifact via its public HTTP downloadPath without Authorization and verify its sha256 on the client → cleanup_project when done. Status defaults to a small summary; request view:details for logs. Video supports inclusive frameRange, H.264 MP4 and ProRes MOV. Projects require package-lock.json. HTTP POST /projects uploads tar.gz projects and returns immutable project handles; shared paths are legacy. File bytes travel over separate HTTP routes and do not enter MCP results. Default delivery is download; output is a logical out/ path, not a write into the project. Explicit delivery:shared keeps legacy behavior. Artifact GET/HEAD needs no Bearer token or signed URL; do not extract MCP credentials for downloads. Project upload POST and artifact GET/HEAD need no authentication. MCP calls and project deletion still require Bearer authentication. tools/list includes frameRange, delivery and encoding options on submit_render, and view/waitMs on get_render_job; refresh cached tool definitions after reconnecting.',
+				'Before writing, packing or uploading a Remotion project, call get_guide with topic "contract" (what the project must contain and the rules its code must follow, with a working example) and topic "workflow" (the order of HTTP and tool calls, and what each error code means). Remote Remotion renderer. Call get_server_info and read fileTransfer for complete independent HTTP upload/download/delete instructions, current limits and examples. There are no MCP file-upload/download tools; only metadata and render control use MCP. Workflow: prepare_project → get_render_job until succeeded → list_compositions → render_still / render_contact_sheet / submit_render → query get_render_job until succeeded → download the artifact via its public HTTP downloadPath without Authorization and verify its sha256 on the client → cleanup_project when done. Status defaults to a small summary; request view:details for logs. Video supports inclusive frameRange, H.264 MP4 and ProRes MOV. Projects require package-lock.json. HTTP POST /projects uploads tar.gz projects and returns immutable project handles; shared paths are legacy. File bytes travel over separate HTTP routes and do not enter MCP results. Default delivery is download; output is a logical out/ path, not a write into the project. Explicit delivery:shared keeps legacy behavior. Artifact GET/HEAD needs no Bearer token or signed URL; do not extract MCP credentials for downloads. Project upload POST and artifact GET/HEAD need no authentication. MCP calls and project deletion still require Bearer authentication. tools/list includes frameRange, delivery and encoding options on submit_render, and view/waitMs on get_render_job; refresh cached tool definitions after reconnecting.',
 		},
 	);
 	const wrap =
@@ -114,7 +114,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 	server.registerTool(
 		'get_server_info',
 		{
-			title: 'Server and Mac environment status',
+			title: 'Server and render environment status',
 			description: 'Reports service version, environment and limits. guide names the get_guide topics to read before writing a project. Read fileTransfer for the complete independent HTTP upload/download/delete contract: base URL resolution, authentication, tar.gz layout/exclusions, current limits, response fields, Range/resume, checksum verification, errors and curl/MCP examples. File bytes never pass through this tool.',
 			inputSchema: z.strictObject({}),
 			outputSchema: {
@@ -148,8 +148,8 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 	server.registerTool(
 		'prepare_project',
 		{
-			title: 'Prepare the Mac environment for a project',
-			description: 'The project must follow get_guide topic "contract" (npm lock file, required packages, one Remotion version). Snapshots the uploaded revision or legacy shared project, installs its dependencies on the Mac with npm ci (reused when package.json, package-lock.json and the Mac runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
+			title: 'Prepare the server environment for a project',
+			description: 'The project must follow get_guide topic "contract" (npm lock file, required packages, one Remotion version). Snapshots the uploaded revision or legacy shared project, installs its dependencies on the server with npm ci (reused when package.json, package-lock.json and the server runtime are unchanged) and ensures the browser. Returns a jobId immediately; poll get_render_job.',
 			inputSchema: z.strictObject({project, entry}),
 			outputSchema: submitOutput,
 		},
@@ -160,7 +160,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		'list_compositions',
 		{
 			title: 'List compositions',
-			description: 'Bundles the current project sources in the prepared Mac environment and returns composition IDs with size, fps and duration. Fails with PROJECT_NOT_READY if prepare_project has not succeeded for the current dependencies, PROJECT_BUSY if another operation holds the project.',
+			description: 'Bundles the current project sources in the prepared server environment and returns composition IDs with size, fps and duration. Fails with PROJECT_NOT_READY if prepare_project has not succeeded for the current dependencies, PROJECT_BUSY if another operation holds the project.',
 			inputSchema: z.strictObject({project, entry, inputProps, gl: glSchema.optional()}),
 			outputSchema: {
 				project: z.string(),
@@ -307,7 +307,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 	server.registerTool(
 		'cleanup_project',
 		{
-			title: 'Delete a project\'s Mac cache',
+			title: 'Delete a project\'s server cache',
 			description: 'Deletes only .remotion-mcp/cache/projects/<project-id>/ (workspace copies, node_modules, temp files). Keeps job records, uploaded source revisions, downloadable artifacts, the shared browser and everything in legacy shared projects, including out/. Refused with PROJECT_BUSY while the project has operations.',
 			inputSchema: z.strictObject({project}),
 			outputSchema: {

@@ -6,7 +6,7 @@ import {isWithin, realpathOrResolve} from './fs-utils.js';
 export const RUNTIME_DIR_NAME = '.remotion-mcp';
 
 export type Timeouts = {
-	/** npm ci inside the Mac workspace. */
+	/** npm ci inside the server workspace. */
 	installMs: number;
 	/** Managed browser download + launch probe. */
 	browserMs: number;
@@ -322,7 +322,7 @@ export const loadConfig = ({
 		else uploads.maxStoredBytes = Number(fileConfig.uploads.maxStoredBytes);
 	}
 
-	// The runtime directory must stay Mac-private: never inside a shared project root.
+	// The runtime directory must stay private to the server: never inside a shared project root.
 	const realRuntime = path.join(realpathOrResolve(absBase), RUNTIME_DIR_NAME);
 	for (const root of normalizedRoots) {
 		const absRoot = homeRelativeToAbsolute(root, homeDir);
@@ -330,7 +330,7 @@ export const loadConfig = ({
 		if (isWithin(realRuntime, realRoot) || isWithin(storage.runtimeDir, absRoot) || isWithin(realpathOrResolve(storage.artifactsDir), realRoot)) {
 			errors.push({
 				field: 'workingDirectory',
-				message: `runtime data directory ${RUNTIME_DIR_NAME}/ or artifacts/ would be inside the shared project root ${root}; start the service from a Mac-private directory`,
+				message: `runtime data directory ${RUNTIME_DIR_NAME}/ or artifacts/ would be inside the shared project root ${root}; start the service from a directory private to the server`,
 			});
 		}
 	}
@@ -427,7 +427,7 @@ export const ensureStorageLayout = (storage: StoragePaths) => {
 	}
 	const ignore = path.join(storage.runtimeDir, '.gitignore');
 	if (!fs.existsSync(ignore)) {
-		fs.writeFileSync(ignore, '# Mac-private Remotion MCP runtime data\n*\n');
+		fs.writeFileSync(ignore, '# Server-private Remotion MCP runtime data\n*\n');
 	}
 	if (!fs.existsSync(storage.configFile)) {
 		const example = {

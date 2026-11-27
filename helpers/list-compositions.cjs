@@ -1,5 +1,5 @@
 'use strict';
-// Runs inside a prepared Mac workspace (cwd) with the configured Node binary.
+// Runs inside a prepared server workspace (cwd) with the configured Node binary.
 // Uses the project-local @remotion/renderer that ships with the project's @remotion/cli,
 // because the CLI `compositions` command only prints a human-readable table.
 // Input: JSON on stdin {serveUrl, inputProps, browserExecutable, gl, timeoutInMilliseconds}.

@@ -1,10 +1,13 @@
 node_modules/
 dist/
 release/
-# Mac-only runtime data (cache, job state, logs). Never shared with Linux.
+# Server-private runtime data (cache, job state, logs). Never shared with clients.
 .remotion-mcp/
 tests/fixtures/*/node_modules/
 tests/fixtures/*/out/
+
+# Local test and acceptance run records (scripts/test-feature.mjs, tests/e2e).
+/docs/verification/
 
 # Private HTTP deliverables (source-checkout runs).
 /artifacts/

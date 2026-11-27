@@ -1,7 +1,7 @@
 # Remotion project contract (via remotion-mcp)
 
 Read this before you write, pack or upload a Remotion project for this server. You author the project
-on your own machine, upload it as a tar.gz, and the server installs, bundles and renders it on a Mac
+on your own machine, upload it as a tar.gz, and the server installs, bundles and renders it on its own host
 with the project's own Remotion version. A project that breaks these rules is rejected at upload or
 `prepare_project`, or renders wrong frames. The order of tools and HTTP calls is in topic `workflow`.
 Verified with Remotion 4.0.541 and React 19.2.0; adapted in part from the upstream Remotion agent
@@ -13,7 +13,7 @@ skills (`remotion-dev/skills` 4.0.547).
   `npx remotion still`, or render on Lambda. On this server, preview with `render_still` /
   `render_contact_sheet` and render with `submit_render`. Your machine needs no browser and no
   Remotion render; it only needs Node/npm to create `package-lock.json`.
-- You have no shell on the Mac. Do not try to read or send the MCP Bearer token for uploads or
+- You have no shell on the server. Do not try to read or send the MCP Bearer token for uploads or
   downloads; they are public HTTP routes (see `get_server_info` → `fileTransfer`).
 - Studio-only features (`<Interactive.*>` editing, WebMCP, Studio props editor) have no effect on
   renders here. Newer upstream APIs exist only in newer Remotion versions: use only APIs that exist in
@@ -34,12 +34,12 @@ remotion.config.ts    optional
 ## The rules
 
 1. **npm and a lock file.** `package.json` and `package-lock.json` sit at the archive root and agree
-   with each other: the Mac runs `npm ci`, so a stale lock fails with `DEPENDENCY_INSTALL_FAILED`
+   with each other: the server runs `npm ci`, so a stale lock fails with `DEPENDENCY_INSTALL_FAILED`
    (`reason: lock_mismatch`). Run `npm install` locally after every dependency change. `yarn.lock`,
-   `pnpm-lock.yaml` and `bun.lockb` are not used. The lock may be created on Linux: npm records every
-   platform's optional Remotion binaries in it (`@remotion/compositor-darwin-*` included). The Mac
-   downloads packages from the lock's `resolved` URLs, so they must point to a registry the Mac can
-   reach; a lock resolved against a private registry fails with `DEPENDENCY_INSTALL_FAILED`
+   `pnpm-lock.yaml` and `bun.lockb` are not used. The lock may be created on any OS: npm records every
+   platform's optional Remotion binaries in it (`@remotion/compositor-*`), so the server installs the
+   ones for its own platform. The server downloads packages from the lock's `resolved` URLs, so they
+   must point to a registry the server can reach; a lock resolved against a private registry fails with `DEPENDENCY_INSTALL_FAILED`
    (`reason: network`).
 2. **Required dependencies.** Declare `remotion`, `@remotion/cli`, `react` and `react-dom` in
    `dependencies` or `devDependencies` (else `PROJECT_DEPENDENCY_MISSING`). The server does not
@@ -79,11 +79,11 @@ remotion.config.ts    optional
 11. **Assets.** Put files in `public/` and reference them with `staticFile('name.png')`, through
     Remotion components: `<Img>`, `<Html5Audio>`/`<Audio>`, `<OffthreadVideo>`/`<Video>` (pick the
     ones your Remotion version exports). A missing file fails with `ASSET_LOAD_FAILED`. Remote URLs
-    are fetched by the Mac at render time; prefer uploading the file.
+    are fetched by the server at render time; prefer uploading the file.
 12. **Wait for async work.** Data, fonts or anything loaded asynchronously must be wrapped in
     `delayRender()` / `continueRender()` (or computed in `calculateMetadata`). A handle that is never
     cleared fails the job with `OPERATION_TIMEOUT` (Remotion's default is 30 s per handle).
-13. **Fonts.** The Mac renders with its own system fonts, which differ from yours. For text that must
+13. **Fonts.** The server renders with its own system fonts, which differ from yours. For text that must
     look the same, ship the font in `public/` and load it with `FontFace` + `staticFile()` inside
     `delayRender()`, or use `@remotion/google-fonts` (fetched from the network at render time).
 14. **Props.** `defaultProps` and `inputProps` are JSON. `inputProps` passed to a tool are merged

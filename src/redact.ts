@@ -15,7 +15,7 @@ const SECRET_PATTERNS: [RegExp, string][] = [
 export type PathRule = {from: string; to: string};
 
 /**
- * Replaces Mac-private absolute paths with client-safe forms and masks credentials.
+ * Replaces server-private absolute paths with client-safe forms and masks credentials.
  * Workspace paths become project-relative so errors point at `src/Root.tsx:3:5`.
  */
 export class Redactor {

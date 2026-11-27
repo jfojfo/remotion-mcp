@@ -91,7 +91,7 @@ sha256sum final.mp4        # macOS: shasum -a 256 final.mp4; compare with artifa
 
 ## 7. Finish
 
-- `cleanup_project` with `project` deletes the Mac dependency cache and temp files (keeps uploaded
+- `cleanup_project` with `project` deletes the server's dependency cache and temp files (keeps uploaded
   sources and artifacts). The next prepare reinstalls.
 - Delete source revisions you no longer need:
   `DELETE <base>/projects/<project-id>/<revision>` (the handle without `upload:`) with the Bearer

@@ -5,7 +5,7 @@ import path from 'node:path';
 import {ToolError, isNodeError} from './errors.js';
 import {copyFileHashed} from './fs-utils.js';
 
-/** Never copied into the Mac workspace, at any depth. */
+/** Never copied into the server workspace, at any depth. */
 const IGNORED_ANYWHERE = new Set([
 	'node_modules',
 	'.git',

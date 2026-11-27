@@ -20,7 +20,7 @@ const badSegment = (s: string) =>
 	s === '' || s === '.' || s === '..' || /[\x00-\x1f\x7f]/.test(s) || s.includes('\\');
 
 /**
- * Stable ID derived only from the canonical Home-relative path, so Linux and Mac
+ * Stable ID derived only from the canonical Home-relative path, so client and server
  * (with different Home directories) compute the same value.
  */
 export const projectIdFor = (homeRelative: string): string => {
@@ -76,7 +76,7 @@ export const assertProjectOnDisk = async (ref: ProjectRef, homeDir: string) => {
 	try {
 		real = await fsp.realpath(ref.absPath);
 	} catch (err) {
-		throw new ToolError('PROJECT_NOT_FOUND', 'Shared project directory does not exist on the Mac', {
+		throw new ToolError('PROJECT_NOT_FOUND', 'Shared project directory does not exist on the server', {
 			project: ref.project,
 			reason: isNodeError(err) ? err.code : 'unknown',
 		});

@@ -5,7 +5,7 @@
  * Runs the selected tests/features/Fxx-*.test.ts with vitest against the built server and
  * writes docs/verification/<run-id>/{feature-results.json, environment.json,
  * commands-and-results.md, artifacts.json}. Statuses follow the plan: a feature whose
- * acceptance needs a real Mac (or cross-host setup) is `blocked` elsewhere, and a feature
+ * acceptance needs a cross-host setup or manual documentation run is `blocked` elsewhere, and a feature
  * is never `passed` while one of its dependencies is not.
  *
  * Flags: --run-id=<id>  --no-record  --keep-sandboxes  --skip-build  --allow-browser-download
@@ -51,7 +51,7 @@ try {
 }
 const notAutomated = selected.filter((id) => !testFiles.has(id));
 for (const id of notAutomated) {
-	const hint = id === 'F21' ? 'run `npm run test:e2e` on the Linux agent against the Mac service' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
+	const hint = id === 'F21' ? 'run `npm run test:e2e` on a client host against the service host' : id === 'F22' ? 'follow tests/acceptance/F22-documentation.md' : 'no test file';
 	console.warn(`${id} has no feature test (${hint}); it is recorded as not_run.`);
 }
 const runIds = selected.filter((id) => testFiles.has(id));
@@ -319,7 +319,7 @@ const markdown = `# Verification run ${runId}
 
 Status vocabulary: \`not_run / passed / failed / blocked\`. A feature is \`passed\` only when its own
 checks passed in the acceptance environment it requires **and** all its dependencies passed.
-Results from a non-Mac host are supplementary evidence for Mac-only features, never a pass.
+Cross-host and documentation features stay blocked in single-host runs.
 
 | Feature | 名称 | 验收环境 | 本次自检 | 状态 | 原因 |
 | --- | --- | --- | --- | --- | --- |

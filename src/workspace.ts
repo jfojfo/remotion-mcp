@@ -130,7 +130,7 @@ export const verifyRemotionPackages = (ws: string, pkg: Record<string, unknown>)
 	for (const p of REQUIRED_PACKAGES) installed[p] = readPkgVersion(ws, p);
 	const notInstalled = REQUIRED_PACKAGES.filter((p) => !installed[p]);
 	if (notInstalled.length) {
-		throw new ToolError('PROJECT_DEPENDENCY_MISSING', 'Required packages are not installed in the Mac workspace', {missing: notInstalled});
+		throw new ToolError('PROJECT_DEPENDENCY_MISSING', 'Required packages are not installed in the server workspace', {missing: notInstalled});
 	}
 	const remotionVersion = installed.remotion!;
 	const remotionPackages: Record<string, string> = {remotion: remotionVersion};
@@ -252,7 +252,7 @@ export const prepareWorkspace = async ({
 	}
 	if (outcome.exitCode !== 0) {
 		const errors = npmLines.filter((l) => /^npm (error|ERR!)/.test(l) && !/^npm (error|ERR!)\s*$/.test(l));
-		throw new ToolError('DEPENDENCY_INSTALL_FAILED', 'npm ci failed on the Mac; the environment is not ready', {
+		throw new ToolError('DEPENDENCY_INSTALL_FAILED', 'npm ci failed on the server; the environment is not ready', {
 			reason: classifyInstallFailure(npmLines),
 			exitCode: outcome.exitCode,
 			diagnostics: errors.slice(0, 12).map(ctx.redact),
@@ -281,7 +281,7 @@ const undeclaredWarnings = async (ws: string, snapshot: Snapshot) => {
 	return undeclared.map((name) => `Source imports "${name}" which is not declared in package.json`);
 };
 
-/** Starts the platform ffprobe shipped with the project's Remotion to prove the Mac binary runs. */
+/** Starts the platform ffprobe shipped with the project's Remotion to prove the platform binary runs. */
 export const checkPlatformBinaries = async ({ws, toolchain, ctx}: {ws: string; toolchain: Toolchain; ctx: OpContext}) => {
 	const lines: string[] = [];
 	const outcome = await runManaged({
@@ -301,7 +301,7 @@ export const checkPlatformBinaries = async ({ws, toolchain, ctx}: {ws: string; t
 	});
 	if (outcome.aborted) throw new ToolError('JOB_CANCELLED', 'Cancelled');
 	if (outcome.exitCode !== 0 || !lines.some((l) => /ffprobe version/i.test(l))) {
-		throw new ToolError('PLATFORM_BINARY_FAILED', "The project's Remotion platform binaries cannot run on this Mac", {
+		throw new ToolError('PLATFORM_BINARY_FAILED', "The project's Remotion platform binaries cannot run on this server", {
 			exitCode: outcome.exitCode,
 			log: lines.slice(-20).map(ctx.redact),
 		});
@@ -330,7 +330,7 @@ export const requireReadyWorkspace = ({
 	if (!marker) {
 		const workspacesRoot = path.join(projectCacheDir(config, projectId), 'workspaces');
 		const others = fs.existsSync(workspacesRoot) ? fs.readdirSync(workspacesRoot) : [];
-		throw new ToolError('PROJECT_NOT_READY', 'Dependencies are not prepared for the current package.json/package-lock.json and Mac runtime; call prepare_project first', {
+		throw new ToolError('PROJECT_NOT_READY', 'Dependencies are not prepared for the current package.json/package-lock.json and server runtime; call prepare_project first', {
 			environmentKey: key,
 			reason: others.length ? 'dependency manifest, lock file or runtime changed since the last prepare_project' : 'project was never prepared (or its cache was cleaned)',
 		});
