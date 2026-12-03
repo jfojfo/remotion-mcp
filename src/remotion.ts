@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import type {ResolvedConfig} from './config.js';
 import type {OpContext, Phase} from './context.js';
@@ -7,7 +8,7 @@ import {ToolError, type ErrorCode} from './errors.js';
 import {runManaged} from './process.js';
 import type {Toolchain} from './toolchain.js';
 import {remotionCliScript} from './workspace.js';
-import type {ContactOptions, RenderOptions} from './render-options.js';
+import {MIN_REMOTION_TIMEOUT_MS, type ContactOptions, type RenderOptions} from './render-options.js';
 
 const HELPERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'helpers');
 
@@ -28,7 +29,8 @@ type CliRun = {
 	timeoutMs: number;
 	label: string;
 	args: string[];
-	onLine?: (line: string) => void;
+	/** Return false for progress lines already accounted for by the caller. */
+	onLine?: (line: string) => void | boolean;
 	/** Which failure code to use when nothing more specific is recognised. */
 	fallbackCode: ErrorCode;
 	fallbackMessage: string;
@@ -37,9 +39,15 @@ type CliRun = {
 	env?: NodeJS.ProcessEnv;
 };
 
+// Match the actual CLI error, never a stack excerpt or an unrelated asset's delayRender().
+const frameTimeout = /^(?:Error\s*:?\s*)?A delayRender\(\) "(Setting the current frame to (\d+))" was called but not cleared after (\d+)ms\b/im;
+
+const diagnosticTail = (lines: string[]) => [...new Set(lines.filter(line => !/^\s*\d+\s*│/.test(line)).map(line => line.trim()))].slice(-40);
+
 /** Maps CLI/renderer output to a specific error code. */
 export const classifyFailure = (lines: string[], fallback: ErrorCode): ErrorCode => {
-	const text = lines.join('\n');
+	const text = lines.map(line => line.trim()).join('\n');
+	if (frameTimeout.test(text)) return 'FRAME_TIMEOUT';
 	if (/delayRender\(\).*(not cleared|timed out|timeout)|Timeout exceeded|TimeoutError|was called but not cleared/i.test(text)) {
 		return 'OPERATION_TIMEOUT';
 	}
@@ -72,7 +80,7 @@ export const extractDiagnostics = (lines: string[], max = 8): string[] => {
 };
 
 const MESSAGES: Partial<Record<ErrorCode, string>> = {
-	OPERATION_TIMEOUT: 'The project did not finish loading in time (delayRender timeout)',
+	OPERATION_TIMEOUT: 'Remotion timed out while waiting for the operation to complete',
 	COMPOSITION_NOT_FOUND: 'The requested composition does not exist in this project',
 	FRAME_OUT_OF_RANGE: 'The requested frame is outside the composition',
 	BUNDLE_FAILED: 'Bundling the project failed (syntax error or missing import?)',
@@ -90,13 +98,12 @@ const runCli = async (run: CliRun) => {
 		label: run.label,
 		signal: run.ctx.signal,
 		input: run.input,
-		captureStdout: true,
+		captureStdout: Boolean(run.command),
 		onLine: (line) => {
-			if (line.trim() === '') return;
+			if (line.trim() === '' || run.onLine?.(line) === false) return;
 			lines.push(line);
 			if (lines.length > 4000) lines.splice(0, lines.length - 2000);
 			run.ctx.log(line);
-			run.onLine?.(line);
 		},
 		onSpawn: (r) => run.ctx.trackProcess(r),
 		onExit: () => run.ctx.trackProcess(null),
@@ -106,16 +113,19 @@ const runCli = async (run: CliRun) => {
 		throw new ToolError('OPERATION_TIMEOUT', `${run.label} did not finish within ${Math.round(run.timeoutMs / 1000)} s`, {
 			phase: run.phase,
 			timeoutMs: run.timeoutMs,
-			log: lines.slice(-30).map(run.ctx.redact),
+			log: diagnosticTail(lines).map(run.ctx.redact),
 		});
 	}
 	if (outcome.exitCode !== 0) {
 		const code = classifyFailure(lines, run.fallbackCode);
-		throw new ToolError(code, MESSAGES[code] ?? run.fallbackMessage, {
+		const match = code === 'FRAME_TIMEOUT' ? frameTimeout.exec(lines.map(line => line.trim()).join('\n')) : null;
+		const message = match ? `Timed out switching to frame ${match[2]} after ${match[3]} ms` : MESSAGES[code] ?? run.fallbackMessage;
+		throw new ToolError(code, message, {
+			...(match ? {frame: Number(match[2]), label: match[1], delayMs: Number(match[3])} : {}),
 			phase: run.phase,
 			exitCode: outcome.exitCode,
 			diagnostics: extractDiagnostics(lines).map(run.ctx.redact),
-			log: lines.slice(-40).map(run.ctx.redact),
+			log: diagnosticTail(lines).map(run.ctx.redact),
 		});
 	}
 	return {lines, stdout: outcome.stdout};
@@ -187,7 +197,7 @@ export const listCompositions = async ({
 		label: 'composition query',
 		command: toolchain.nodePath,
 		args: [path.join(HELPERS_DIR, 'list-compositions.cjs')],
-		input: JSON.stringify({serveUrl, inputProps, browserExecutable, gl, timeoutInMilliseconds: Math.max(5000, timeoutMs - 5000)}),
+		input: JSON.stringify({serveUrl, inputProps, browserExecutable, gl, timeoutInMilliseconds: Math.max(MIN_REMOTION_TIMEOUT_MS, timeoutMs - 5000)}),
 		fallbackCode: 'COMPOSITIONS_FAILED',
 		fallbackMessage: 'Evaluating the compositions failed',
 	});
@@ -262,6 +272,56 @@ export const renderStill = async ({
 	ctx.progress('render', {current: 1, total: 1, ratio: 1});
 };
 
+// Remotion may print the same progress while a tab is stalled. Keep exact counts for
+// diagnostics, but publish only meaningful changes to the log and job revision.
+const observeVideoAttempt = (ctx: OpContext, concurrency: number | null) => {
+	let actualConcurrency = concurrency;
+	let lastStep = '';
+	let lastPercent = -1;
+	let lastReportAt = 0;
+	let lastReported = -1;
+	let framesRendered: number | null = null;
+	let totalFrames: number | null = null;
+	const browserConsole: string[] = [];
+	let timeoutEvidence: {observedAt: string; hostFreeMemoryBytes: number} | undefined;
+	const onLine = (raw: string) => {
+		const line = raw.trim();
+		const m = /^(Rendered|Encoded|Stitched)\s+(\d+)\/(\d+)/.exec(line);
+		if (!m) {
+			if (!timeoutEvidence && frameTimeout.test(line)) {
+				timeoutEvidence = {observedAt: new Date().toISOString(), hostFreeMemoryBytes: os.freemem()};
+			}
+			const tabs = /^Concurrency\s+(\d+)x/.exec(line);
+			if (tabs) actualConcurrency = Number(tabs[1]);
+			if (/\bTab \d+\b/.test(line)) {
+				browserConsole.push(ctx.redact(line).slice(0, 1024));
+				if (browserConsole.length > 8) browserConsole.shift();
+			}
+			return;
+		}
+		const current = Number(m[2]);
+		const total = Number(m[3]);
+		const ratio = total > 0 ? current / total : 0;
+		if (m[1] === 'Rendered') {
+			framesRendered = current;
+			totalFrames = total;
+		}
+		const percent = Math.floor(ratio * 100);
+		const at = performance.now();
+		if (m[1] === lastStep && (lastReported === current ||
+			(percent === lastPercent && at - lastReportAt < 5000 && current !== total))) return false;
+		lastStep = m[1];
+		lastPercent = percent;
+		lastReportAt = at;
+		lastReported = current;
+		ctx.progress('render', {step: m[1] === 'Rendered' ? 'frames' : 'encode', current, total, ratio});
+	};
+	return {
+		onLine,
+		details: () => ({concurrency: actualConcurrency, framesRendered, totalFrames, ...timeoutEvidence, browserConsole}),
+	};
+};
+
 export const renderVideo = async ({
 	ws,
 	serveUrl,
@@ -274,6 +334,7 @@ export const renderVideo = async ({
 	ctx,
 	options = {},
 	env,
+	onRetry,
 }: {
 	ws: string;
 	serveUrl: string;
@@ -286,6 +347,7 @@ export const renderVideo = async ({
 	ctx: OpContext;
 	options?: RenderOptions;
 	env?: NodeJS.ProcessEnv;
+	onRetry?: (message: string) => void;
 }) => {
 	ctx.progress('render', {step: 'frames', ratio: 0});
 	const args = [
@@ -297,32 +359,38 @@ export const renderVideo = async ({
 		...commonRenderFlags(browserExecutable, propsFile),
 		...renderOptionFlags(options),
 	];
-	if (config.renderConcurrency) args.push(`--concurrency=${config.renderConcurrency}`);
-	await runCli({
-		ws,
-		toolchain,
-		ctx,
-		phase: 'render',
-		timeoutMs: config.timeouts.renderMs,
-		label: 'remotion render',
-		args,
-		env,
-		fallbackCode: 'RENDER_FAILED',
-		fallbackMessage: 'Rendering the video failed',
-		onLine: (line) => {
-			const m = /^(Rendered|Encoded|Stitched)\s+(\d+)\/(\d+)/.exec(line.trim());
-			if (m) {
-				const current = Number(m[2]);
-				const total = Number(m[3]);
-				ctx.progress('render', {
-					step: m[1] === 'Rendered' ? 'frames' : 'encode',
-					current,
-					total,
-					ratio: total > 0 ? current / total : 0,
-				});
-			}
-		},
-	});
+	const deadline = performance.now() + config.timeouts.renderMs;
+	let concurrency = options.concurrency ?? config.renderConcurrency;
+	for (let attempt = 1; attempt <= 2; attempt++) {
+		const observer = observeVideoAttempt(ctx, concurrency);
+		const cliArgs = concurrency ? [...args, `--concurrency=${concurrency}`] : args;
+		try {
+			await runCli({
+				ws, toolchain, ctx, phase: 'render',
+				timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+				label: 'remotion render', args: cliArgs, env,
+				fallbackCode: 'RENDER_FAILED', fallbackMessage: 'Rendering the video failed',
+				onLine: observer.onLine,
+			});
+			break;
+		} catch (err) {
+			if (!(err instanceof ToolError) || err.code !== 'FRAME_TIMEOUT') throw err;
+			const details = observer.details();
+			const {framesRendered, totalFrames} = details;
+			const failure = new ToolError(err.code, err.message + (framesRendered === null ? '' : ` (${framesRendered}/${totalFrames} frames rendered)`), {
+				...err.details, ...details, attempt,
+				timeoutInMilliseconds: options.timeoutInMilliseconds ?? null, glRequested: options.gl ?? null,
+			});
+			if (attempt === 2 || ctx.signal.aborted || performance.now() >= deadline) throw failure;
+			concurrency = Math.max(1, Math.floor((details.concurrency ?? 1) / 2));
+			ctx.log(`Frame timeout evidence: ${JSON.stringify(details)}`);
+			const warning = `${failure.message}. Restarting the render once with concurrency ${concurrency}.`;
+			ctx.log(warning);
+			onRetry?.(warning);
+			await fsp.rm(outFile, {force: true});
+			ctx.progress('render', {step: 'retry', ratio: 0});
+		}
+	}
 	ctx.progress('render', {step: 'encode', ratio: 1});
 };
 
@@ -331,6 +399,7 @@ export const renderOptionFlags = (p: RenderOptions, still = false): string[] => 
 	if (p.gl !== undefined) args.push(`--gl=${p.gl}`);
 	if (p.scale !== undefined) args.push(`--scale=${p.scale}`);
 	if (still) return args;
+	if (p.timeoutInMilliseconds !== undefined) args.push(`--timeout=${p.timeoutInMilliseconds}`);
 	if (p.frameRange) args.push(`--frames=${p.frameRange[0]}-${p.frameRange[1]}`);
 	for (const [key, flag] of [['crf', 'crf'], ['pixelFormat', 'pixel-format'], ['colorSpace', 'color-space'], ['imageFormat', 'image-format'], ['x264Preset', 'x264-preset'], ['videoBitrate', 'video-bitrate'], ['proResProfile', 'prores-profile'], ['hardwareAcceleration', 'hardware-acceleration']] as const) {
 		if (p[key] !== undefined) args.push(`--${flag}=${p[key]}`);
@@ -349,7 +418,7 @@ export const renderContact = async (args: {
 		phase: 'render', timeoutMs: args.config.timeouts.stillMs,
 		command: args.toolchain.nodePath, args: [path.join(HELPERS_DIR, 'render-contact.cjs')],
 		label: 'contact sheet frames', fallbackCode: 'RENDER_FAILED', fallbackMessage: 'Rendering contact sheet frames failed',
-		input: JSON.stringify({...args.options, serveUrl: args.serveUrl, compositionId: args.compositionId, browserExecutable: args.browserExecutable, inputProps: args.inputProps, outDir: args.outDir, timeoutMs: args.config.timeouts.stillMs, scale: args.options.scale ?? 0.25}),
+		input: JSON.stringify({...args.options, serveUrl: args.serveUrl, compositionId: args.compositionId, browserExecutable: args.browserExecutable, inputProps: args.inputProps, outDir: args.outDir, timeoutMs: Math.max(MIN_REMOTION_TIMEOUT_MS, args.config.timeouts.stillMs), scale: args.options.scale ?? 0.25}),
 		onLine: line => {
 			const m = /^Rendered (\d+)\/(\d+)/.exec(line);
 			if (m) args.ctx.progress('render', {step: 'frames', current: Number(m[1]), total: Number(m[2]), ratio: Number(m[1]) / Number(m[2])});

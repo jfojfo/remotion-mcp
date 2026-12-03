@@ -45,9 +45,10 @@ when `package.json` and `package-lock.json` are unchanged. 409 `UPLOAD_BUSY`: re
 ## 3. Prepare
 
 1. `prepare_project` with `project` and `entry` (e.g. `src/index.ts`) returns a `jobId`.
-2. Poll `get_render_job` with `jobId` and `waitMs: 20000` until `status` is `succeeded`, `failed`,
-   `cancelled` or `interrupted`. Pass the last `revision` as `sinceRevision` to wait for the next
-   change only. This default view is a bounded summary.
+2. Poll `get_render_job` with `jobId`, `waitFor: "terminal"` and `waitMs: 20000` until `status` is `succeeded`, `failed`,
+   `cancelled` or `interrupted`. Each call waits up to 20 seconds. Use `waitFor: "phase"` for the next
+   phase or status change. For progress updates, omit `waitFor` and pass the last `revision` as
+   `sinceRevision`. The default view is a bounded summary.
 3. On success, the top-level `warnings` lists imports of packages not declared in `package.json`:
    fix them. `result.dependenciesReused` and `result.runtime` are in the summary; the installed
    Remotion/React versions (`result.versions`) need `view: "details"`. The first prepare runs
@@ -64,7 +65,8 @@ Prepare again whenever `package.json` or `package-lock.json` changes; other tool
 - `render_still` with `compositionId` and `frame` renders one PNG; `render_contact_sheet` with
   `frames` (up to 24 zero-based frames, e.g. start, middle, last) renders one labelled PNG at scale
   0.25. Both return a `jobId`; poll as in step 3, then download (step 6) and look at the image
-  before rendering video. A passing job does not show how the frame looks.
+  before rendering video. Previews can pass video jobs queued for less than five minutes. An
+  active job or an earlier prepare for the same workspace must finish first.
 
 ## 5. Render
 
@@ -72,6 +74,11 @@ Prepare again whenever `package.json` or `package-lock.json` changes; other tool
 (a logical name such as `out/final.mp4`; it is not written into the project):
 
 - H.264 (default) needs `.mp4`; `codec: "prores"` needs `.mov` and uses `proResProfile`, not `crf`.
+- For narration or music edits, `codec: "wav"` renders the composition's audio mix to
+  `out/audio.wav` by default. It accepts `frameRange` for checking a short section.
+- `concurrency` sets the number of parallel frames, up to the server's configured limit and available
+  CPUs. `timeoutInMilliseconds` sets Remotion's delayRender timeout (minimum 7000 ms), e.g. `60000`. Omit these options
+  to use the existing service and project defaults.
 - `frameRange: [start, end]` is zero-based and inclusive: `[0, 29]` renders 30 frames. Omit it for
   the full composition. Draft quickly with `scale: 0.5` and a short `frameRange`.
 - Poll `get_render_job`; `progress` and `timing.frameEtaSeconds` track the frame stage. The job only
@@ -133,6 +140,7 @@ Job errors:
 | `BUNDLE_FAILED` | Syntax error, missing import or undeclared package | Read `diagnostics`; fix and re-upload |
 | `COMPOSITION_NOT_FOUND` / `FRAME_OUT_OF_RANGE` | Wrong id or frame | Take both from `list_compositions` |
 | `ASSET_LOAD_FAILED` | File missing from `public/`, or a remote URL failed | Contract rule 11 |
+| `FRAME_TIMEOUT` | Chrome timed out switching to the named frame | For `submit_render`, the service restarts the render once with fewer parallel frames within the original deadline. Inspect `view: "details"` for the frame count, attempt, reported concurrency, host free memory and recent CLI-reported tab messages. |
 | `OPERATION_TIMEOUT` | `delayRender()` never cleared, or `calculateMetadata` never resolved | Contract rule 12 |
 | `VERIFY_FAILED` | Output does not match the request (e.g. pixel format or range) | Read `details` (details view); follow `hint` when present |
 | `INTERRUPTED` | The service restarted while the job was queued or running | Submit again |

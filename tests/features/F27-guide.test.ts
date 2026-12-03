@@ -105,15 +105,13 @@ describe('F27 self-documentation: get_guide topics and the contract example', ()
 		expect(rejected.status).toBe(400);
 		expect(rejected.body).toMatchObject({error: 'UPLOAD_INVALID', details: {path: 'src/Alias.tsx'}});
 
-		// Poll the way topic "workflow" says: waitMs 20000, sinceRevision, default (summary) view.
+		// Follow the workflow guide and wait for completion in the default summary view.
 		const poll = async (jobId: string) => {
-			let revision: number | undefined;
 			for (const deadline = Date.now() + 10 * 60_000; Date.now() < deadline;) {
-				const res = await call(client, 'get_render_job', {jobId, waitMs: 20000, ...(revision === undefined ? {} : {sinceRevision: revision})});
+				const res = await call(client, 'get_render_job', {jobId, waitMs: 20000, waitFor: 'terminal'});
 				expect(res.isError, res.text).toBe(false);
 				expect(res.data.view).toBe('summary');
 				if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(res.data.status)) return res.data;
-				revision = res.data.revision;
 			}
 			throw new Error(`job ${jobId} did not finish`);
 		};

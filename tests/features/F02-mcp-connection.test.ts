@@ -31,9 +31,9 @@ describe('F02 remote MCP connection', () => {
 			expect(tool.outputSchema?.type, `${tool.name} outputSchema`).toBe('object');
 		}
 		for (const [name, keys] of [
-			['submit_render', ['frameRange', 'crf', 'scale', 'pixelFormat', 'colorSpace', 'imageFormat', 'overwrite', 'delivery']],
+			['submit_render', ['frameRange', 'concurrency', 'timeoutInMilliseconds', 'crf', 'scale', 'pixelFormat', 'colorSpace', 'imageFormat', 'overwrite', 'delivery']],
 			['render_still', ['scale', 'gl', 'delivery', 'overwrite']],
-			['get_render_job', ['view', 'waitMs', 'sinceRevision', 'logCursor', 'maxLogBytes']],
+			['get_render_job', ['view', 'waitMs', 'waitFor', 'sinceRevision', 'logCursor', 'maxLogBytes']],
 		] as const) {
 			const tool = tools.find(t => t.name === name)!;
 			for (const key of keys) {
@@ -101,6 +101,7 @@ describe('F02 remote MCP connection', () => {
 			['submit_render', {project: '~/work/project/demo', entry: 'src/index.ts', output: 'out/a.mp4'}],
 			['submit_render', {project: '~/work/project/demo', entry: 'src/index.ts', compositionId: 'Basic', output: 'out/a.mp4', ouput: 'typo'}],
 			['prepare_project', {project: 42, entry: 'src/index.ts'}],
+			['submit_render', {project: '~/work/project/demo', entry: 'src/index.ts', compositionId: 'Basic', timeoutInMilliseconds: 6999}],
 			['get_render_job', {}],
 		];
 		for (const [name, args] of cases) {

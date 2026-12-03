@@ -64,7 +64,7 @@ export class ArtifactStore {
 			const dir = await prepareOutputDir(root, fileRel);
 			const target = await this.safeFile(fileRel);
 			const partial = target + '.partial';
-			const artifact: Artifact = {kind: 'download', artifactId: jobId, output, path: encodeArtifactPath(fileRel), downloadPath: encodeArtifactPath(fileRel), filename: path.posix.basename(output), mimeType: media.format === 'png' ? 'image/png' : media.format === 'mov' ? 'video/quicktime' : 'video/mp4', ...digest, media, publishedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + this.config.artifacts.retentionHours * 3600_000).toISOString()};
+			const artifact: Artifact = {kind: 'download', artifactId: jobId, output, path: encodeArtifactPath(fileRel), downloadPath: encodeArtifactPath(fileRel), filename: path.posix.basename(output), mimeType: {png: 'image/png', mov: 'video/quicktime', mp4: 'video/mp4', wav: 'audio/wav'}[media.format], ...digest, media, publishedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + this.config.artifacts.retentionHours * 3600_000).toISOString()};
 			args.record({kind: 'download', output, partial: fileRel + '.partial', ...digest, media, startedAt: new Date().toISOString(), artifact});
 			let committed = false;
 			try {

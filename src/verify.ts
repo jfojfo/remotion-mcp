@@ -32,7 +32,8 @@ export type Mp4Metadata = RenderEvidence & {
 	proResProfile: string | null;
 };
 
-export type MediaMetadata = PngMetadata | Mp4Metadata;
+type WavMetadata = {format: 'wav'; audioCodec: string; audioChannels: number; audioSampleRate: number; durationInSeconds: number};
+export type MediaMetadata = PngMetadata | Mp4Metadata | WavMetadata;
 
 /** Fully decodes the PNG (including CRC checks); a partial file fails here. */
 export const verifyPng = async (file: string): Promise<PngMetadata> => {
@@ -75,7 +76,7 @@ type ProbeStream = {
 };
 
 /** ffprobe with frame counting, then a full decode with ffmpeg; both are project-local. */
-export const verifyMp4 = async ({
+export const verifyMedia = async ({
 	file,
 	ws,
 	toolchain,
@@ -88,8 +89,8 @@ export const verifyMp4 = async ({
 	toolchain: Toolchain;
 	config: ResolvedConfig;
 	ctx: OpContext;
-	expected?: {codec?: 'h264' | 'prores'; frames?: number; width?: number; height?: number; fps?: number; pixelFormat?: string; proResProfile?: string};
-}): Promise<Mp4Metadata> => {
+	expected?: {codec?: 'h264' | 'prores' | 'wav'; frames?: number; width?: number; height?: number; fps?: number; pixelFormat?: string; proResProfile?: string};
+}): Promise<Mp4Metadata | WavMetadata> => {
 	ctx.progress('verify', {step: 'probe', ratio: 0});
 	const probe = await runMediaTool({
 		ws,
@@ -100,7 +101,7 @@ export const verifyMp4 = async ({
 		timeoutMs: config.timeouts.verifyMs,
 	});
 	if (probe.exitCode !== 0) {
-		throw new ToolError('VERIFY_FAILED', 'ffprobe could not read the rendered video', {log: probe.stderr.slice(-20).map(ctx.redact)});
+		throw new ToolError('VERIFY_FAILED', 'ffprobe could not read the rendered file', {log: probe.stderr.slice(-20).map(ctx.redact)});
 	}
 	let parsed: {streams?: ProbeStream[]; format?: {format_name?: string; duration?: string; tags?: {major_brand?: string}}};
 	try {
@@ -113,6 +114,38 @@ export const verifyMp4 = async ({
 	const audio = streams.find((s) => s.codec_type === 'audio');
 	const container = parsed.format?.format_name ?? '';
 	const codec = expected.codec ?? 'h264';
+	const decode = async (maps: string[]) => {
+		ctx.progress('verify', {step: 'decode', ratio: 0.5});
+		const result = await runMediaTool({
+			ws,
+			tool: 'ffmpeg',
+			// Remotion's ffmpeg build has no wrapped_avframe encoder; decode into raw codecs instead.
+			args: ['-v', 'error', '-nostdin', '-i', file, ...maps, '-c:a', 'pcm_s16le', '-f', 'null', '-'],
+			toolchain,
+			ctx,
+			timeoutMs: config.timeouts.verifyMs,
+		});
+		if (result.exitCode !== 0 || result.stderr.length > 0) {
+			throw new ToolError('VERIFY_FAILED', 'Full decode of the rendered file reported errors', {
+				exitCode: result.exitCode,
+				log: result.stderr.slice(-20).map(ctx.redact),
+			});
+		}
+		ctx.progress('verify', {step: 'decode', ratio: 1});
+	};
+	if (codec === 'wav') {
+		const durationInSeconds = Number(audio?.duration ?? parsed.format?.duration);
+		const audioSampleRate = Number(audio?.sample_rate);
+		if (container !== 'wav' || video || !audio?.codec_name?.startsWith('pcm_') || !audio.channels ||
+			!(audioSampleRate > 0) || !Number.isFinite(durationInSeconds) || durationInSeconds <= 0) {
+			throw new ToolError('VERIFY_FAILED', 'Expected a nonempty PCM WAV audio track', {container, audioCodec: audio?.codec_name});
+		}
+		if (expected.frames && expected.fps && Math.abs(durationInSeconds - expected.frames / expected.fps) > 1 / expected.fps) {
+			throw new ToolError('VERIFY_FAILED', 'WAV duration differs from the requested frame range', {expectedFrames: expected.frames, fps: expected.fps, durationInSeconds});
+		}
+		await decode(['-map', '0:a']);
+		return {format: 'wav', audioCodec: audio.codec_name, audioChannels: audio.channels, audioSampleRate, durationInSeconds};
+	}
 	const majorBrand = parsed.format?.tags?.major_brand ?? null;
 	if (!container.split(',').includes(codec === 'prores' ? 'mov' : 'mp4')) {
 		throw new ToolError('VERIFY_FAILED', 'Output has an unexpected container', {container, codec});
@@ -134,23 +167,7 @@ export const verifyMp4 = async ({
 	}
 	if (expected.fps !== undefined && Math.abs(fps - expected.fps) > 0.001) throw new ToolError('VERIFY_FAILED', 'Rendered fps differs from composition', {expected: expected.fps, actual: fps});
 
-	ctx.progress('verify', {step: 'decode', ratio: 0.5});
-	const decode = await runMediaTool({
-		ws,
-		tool: 'ffmpeg',
-		// Remotion's ffmpeg build has no wrapped_avframe encoder; decode into raw codecs instead.
-		args: ['-v', 'error', '-nostdin', '-i', file, '-map', '0:v', '-map', '0:a?', '-c:v', 'rawvideo', '-c:a', 'pcm_s16le', '-f', 'null', '-'],
-		toolchain,
-		ctx,
-		timeoutMs: config.timeouts.verifyMs,
-	});
-	if (decode.exitCode !== 0 || decode.stderr.length > 0) {
-		throw new ToolError('VERIFY_FAILED', 'Full decode of the rendered video reported errors', {
-			exitCode: decode.exitCode,
-			log: decode.stderr.slice(-20).map(ctx.redact),
-		});
-	}
-	ctx.progress('verify', {step: 'decode', ratio: 1});
+	await decode(['-map', '0:v', '-map', '0:a?', '-c:v', 'rawvideo']);
 	return {
 		format: codec === 'prores' ? 'mov' : 'mp4',
 		container,

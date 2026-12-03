@@ -115,7 +115,7 @@ export const parseRelativePath = (input: unknown, field: string): string => {
 	return segments.join('/').normalize('NFC');
 };
 
-export const parseOutputPath = (input: unknown, extension: '.mp4' | '.png' | '.mov'): string => {
+export const parseOutputPath = (input: unknown, extension: '.mp4' | '.png' | '.mov' | '.wav'): string => {
 	let rel: string;
 	try {
 		rel = parseRelativePath(input, 'output');

@@ -220,7 +220,7 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | `list_compositions` | 同步 | 用当前源码打包并返回合成 ID、尺寸、fps、时长（支持 `inputProps`） |
 | `render_still` | 异步 | 渲染单帧 PNG，解码校验后保存为可下载产物 |
 | `render_contact_sheet` | 异步 | 一次浏览器渲染 1–24 帧，按请求顺序生成带帧号/秒数的 PNG 拼图 |
-| `submit_render` | 异步 | 渲染 H.264 MP4 或 ProRes MOV，支持帧范围、按次编码选项，ffprobe + 完整解码后交付 |
+| `submit_render` | 异步 | 渲染 H.264 MP4、ProRes MOV 或纯音频 WAV，支持帧范围、按次编码选项，ffprobe + 完整解码后交付 |
 | `get_render_job` | 同步/有界等待 | 默认小摘要；支持阶段计时、近期速度/帧 ETA，按需取增量日志 |
 | `cancel_render_job` | 同步 | 取消排队任务，或停止运行中任务及其全部进程 |
 | `cleanup_project` | 同步 | 只删除该工程的 `.remotion-mcp/cache/projects/<id>/` |
@@ -319,7 +319,9 @@ curl --fail --location \
 | 视频选项 | 约定 |
 | --- | --- |
 | `frameRange` | 从 0 开始的 `[start,end]`，两端包含；按本次快照和 inputProps 的实际时长检查。未提供时沿用工程配置，通常渲染整条 |
-| `codec` | `h264`（默认，`.mp4`）或 `prores`（`.mov`） |
+| `codec` | `h264`（默认，`.mp4`）、`prores`（`.mov`）或 `wav`（只导出混音，默认 `out/audio.wav`） |
+| `concurrency` | 单次渲染的并行帧数，上限取可用 CPU 数与服务端已配置的 `renderConcurrency` 中较小者 |
+| `timeoutInMilliseconds` | 单次 Remotion 等待超时，例如 `60000`。省略时沿用工程设置或 Remotion 默认值，整次渲染仍受 `timeouts.renderMs` 限制 |
 | `crf` / `videoBitrate` | H.264 质量或目标码率，二者不能同时指定；CRF 0–51，码率示例 `8M`。CRF 与硬件编码请求不兼容 |
 | `pixelFormat` | 工具 schema 列出的像素格式；ProRes HQ 默认 `yuv422p10le`，4444 profile 默认 `yuva444p10le`。最终文件不符合显式请求时校验失败 |
 | `colorSpace` / `imageFormat` | `default`、`bt601`、`bt709`、`bt2020-ncl`；中间帧 `jpeg` 或 `png`。有限范围 H.264 建议一起指定 `pixelFormat:yuv420p,colorSpace:bt709,imageFormat:png` |
@@ -331,13 +333,16 @@ curl --fail --location \
 
 显式传入的选项优先于工程配置；未提供的质量选项由工程本地 CLI 读取配置和默认值。服务始终固定受支持的输出类型、浏览器和路径。选项记录在任务 `params` 和详细 `result.requestedOptions` 中；`artifact.media` 报告 ffprobe 实测的像素格式、颜色范围/空间、码率和 ProRes profile。JPEG 路径可能保留全范围，单独指定 `yuv420p` 不能保证最终范围；显式选择 PNG/BT.709 能通过 Remotion 的转换路径输出有限范围，代价可能是帧生成更慢。
 
+单帧和拼图可以排到队尾连续等待不足 5 分钟的渲染任务前面。正在执行的任务和排在前面的准备任务会先完成。
+
 单帧同样支持 `scale`、`gl`、`overwrite`。拼图要求帧号互不重复，保持请求顺序，默认 3 列、scale 0.25；限制每格宽高 ≤4096、整图 ≤1600 万像素，整个批次受 `timeouts.stillMs` 限制。任一帧失败不发布拼图。详细结果 `result.cells` 给出原帧号、秒数与图上坐标。拼图 helper 使用工程本地 Renderer，复用浏览器；普通单帧/视频仍使用 CLI，不依赖全局 Remotion，也不隐式升级工程版本。
 
 ### 7.3 状态、日志与 GPU
 
 - `get_render_job` 无日志参数时默认 `view:"summary"`，`log.text` 为空，错误只带有界诊断；`view:"details"` 返回详细结果和日志（默认 8 KiB）。旧调用显式传 `logCursor`/`maxLogBytes` 时自动进入 details。显式 summary 与日志参数冲突。
 - 日志 cursor 是同一任务的**字节偏移**，原样回传 `log.nextCursor`。越过末尾会调整到末尾并返回空日志；`cursorAdjusted` 表示调整，`truncatedBefore` 表示旧内容已轮转丢弃。UTF-8 单字超过请求字节预算时，返回 `minBytesRequired`；提高预算后使用原游标重试。每页上限仍为 256 KiB。
-- `waitMs` 范围 0–20000，`sinceRevision` 可传上次响应的 revision；记录改变、任务终止或等待超时即返回。HTTP 断连只结束等待，不取消后台任务。只读查询传输失败可以退避重试，不能因此自动重新提交渲染。
+- 只等结束时传 `waitFor:"terminal", waitMs:20000`，每次最多等待 20 秒。要观察阶段切换可用 `waitFor:"phase"`。这两种模式以本次查询时的状态为准。
+- 默认按 revision 等待。`sinceRevision` 可传上次响应的 revision；记录改变、任务终止或等待超时即返回。HTTP 断连只结束等待，不取消后台任务。只读查询传输失败可以退避重试，不能因此自动重新提交渲染。
 - `timing` 报告总运行耗时、阶段耗时和 `phaseDurationsMs`。`renderFps` 使用近期实际帧进度；`frameEtaSeconds` 仅估算剩余帧渲染时间，不包含编码、验证和发布。样本不足、停滞或阶段切换后为 null；排队/历史无计时记录的任务 timing 为 null。中断恢复保留最后一次计时采样，终态不再给 ETA。
 - `result.gpu` 来自**本次 CLI/helper 启动的真实渲染浏览器进程**，通过受管启动器观察 CDP，报告 renderer、vendor、能力与来源；无可靠证据时为 unknown，不从速度猜测。`swangle` 使用 SwiftShader 软件渲染。`get_server_info.browser.lastRenderGpu` 展示最近一次已验证渲染的缓存信息与时间，不启动浏览器或下载东西。
 - GPU 的 Video Encode 能力不表示 FFmpeg 使用了硬件编码；当前 `gpu.videoEncoder` 无实际证据时保持 unknown。`REMOTION_MCP_ACCESS_LOG=1` 可记录 HTTP 请求 ID、工具名、游标、字节数、耗时和断连原因，不记录 token 或完整工具参数。
@@ -362,6 +367,7 @@ curl --fail --location \
 | `BUNDLE_FAILED` | 语法错误或缺失 import；`details.diagnostics` 给出 `src/xxx.tsx:行:列` |
 | `ASSET_LOAD_FAILED` | 素材（`staticFile()` 等）不存在或无法加载 |
 | `COMPOSITION_NOT_FOUND` / `FRAME_OUT_OF_RANGE` | 合成 ID 或帧号不对：先 `list_compositions` |
+| `FRAME_TIMEOUT` | 切换到指定帧时超时。整片或指定帧范围的渲染会在原时限内重跑一次，并行数减半（最少 1）。详情含尝试次数、故障帧、已完成帧数、并行数和 CLI 输出的最近标签页消息 |
 | `OPERATION_TIMEOUT` | `delayRender()` 未释放或超过 `timeouts.*`；检查工程或调大超时 |
 | `OUTPUT_EXISTS` / `OUTPUT_PATH_INVALID` / `OUTPUT_WRITE_FAILED` | 目标已存在且未显式允许覆盖、或目标被活动任务占用 / 不在 `out/` 内、符号链接、扩展名与编码不匹配 / 共享目录不可写或空间不足 |
 | `SOURCE_CHANGED` | 快照期间工程文件被修改；稍后重试 |

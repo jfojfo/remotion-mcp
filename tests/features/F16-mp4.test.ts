@@ -49,6 +49,19 @@ describe('F16 MP4 rendering with the project-local CLI', () => {
 		expect(job.artifact.path).toBe('~/work/project/demo/out/f16.mp4');
 	});
 
+	it('F16: renders the requested audio range as a downloadable PCM WAV', async () => {
+		const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic',
+			codec: 'wav', frameRange: [15, 44], delivery: 'download'});
+		expect(sub.isError, sub.text).toBe(false);
+		const {job} = await waitForJob(ctx.client, sub.data.jobId);
+		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+		expect(job.artifact).toMatchObject({output: 'out/audio.wav', mimeType: 'audio/wav', media: {format: 'wav', audioCodec: expect.stringMatching(/^pcm_/)}});
+		expect(job.artifact.media.durationInSeconds).toBeCloseTo(1, 2);
+		const res = await fetch(new URL(job.artifact.downloadPath, ctx.server.url));
+		expect(res.headers.get('content-type')).toBe('audio/wav');
+		expect(Buffer.from(await res.arrayBuffer()).subarray(8, 12).toString()).toBe('WAVE');
+	});
+
 	it.skipIf(!systemFfprobe)('F16: an independent ffprobe agrees on the published file', () => {
 		const file = path.join(ctx.sandbox.projectAbs('demo'), 'out', 'f16.mp4');
 		const out = execFileSync(
@@ -133,7 +146,7 @@ describe('F16 MP4 rendering with the project-local CLI', () => {
 	});
 
 	it('F16: incompatible options fail before rendering, dynamic range bounds use actual metadata', async () => {
-		for (const options of [{frameRange: [10, 2]}, {codec: 'prores', crf: 20}, {crf: 20, videoBitrate: '2M'}, {codec: 'prores', pixelFormat: 'yuv420p'}, {crf: 20, hardwareAcceleration: 'required'}]) {
+		for (const options of [{codec: 'wav', crf: 18}, {frameRange: [10, 2]}, {codec: 'prores', crf: 20}, {crf: 20, videoBitrate: '2M'}, {codec: 'prores', pixelFormat: 'yuv420p'}, {crf: 20, hardwareAcceleration: 'required'}]) {
 			const res = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', output: 'out/invalid.mp4', ...options});
 			expect(res.isError).toBe(true);
 			expect(res.data.error.code).toBe('INVALID_ARGUMENT');

@@ -3,8 +3,9 @@ import path from 'node:path';
 import os from 'node:os';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {JobLog} from '../../src/logs.js';
+import {remotionCliScript} from '../../src/workspace.js';
 import {JobTiming} from '../../src/timing.js';
-import {applyOverlay, call, connect, preparedProject, readFullLog, startServer, testBrowserConfig, waitForJob, writeServiceConfig} from '../helpers/harness.js';
+import {applyOverlay, call, connect, preparedProject, readJobRecord, readFullLog, startServer, testBrowserConfig, waitForJob, writeServiceConfig} from '../helpers/harness.js';
 
 const PHASE_ORDER = ['snapshot', 'install', 'bundle', 'render', 'verify', 'publish'];
 
@@ -65,12 +66,69 @@ describe('F14 job status, errors and logs', () => {
 		const first = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId})).data;
 		const next = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId, sinceRevision: first.revision, waitMs: 20_000})).data;
 		expect(next.revision).toBeGreaterThan(first.revision);
-		const {job} = await waitForJob(ctx.client, sub.data.jobId);
+		const phase = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId, waitFor: 'phase', waitMs: 20_000})).data;
+		expect(phase.phase !== next.phase || phase.status !== next.status).toBe(true);
+		let job;
+		do {
+			const before = performance.now();
+			job = (await call(ctx.client, 'get_render_job', {jobId: sub.data.jobId, waitFor: 'terminal', waitMs: 20_000, sinceRevision: 0})).data;
+			if (!job.finishedAt) expect(performance.now() - before).toBeGreaterThanOrEqual(19_900);
+		} while (!job.finishedAt);
 		expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
 		expect(job.timing.elapsedMs).toBeGreaterThan(0);
 		expect(job.timing.phaseDurationsMs.verify).toBeGreaterThan(0);
 		expect(job.timing.frameEtaSeconds).toBeNull();
 		expect((await call(ctx.client, 'get_render_job', {jobId: job.jobId})).data.timing).toEqual(job.timing);
+	});
+
+	it.skipIf(os.availableParallelism() < 2)('F14: a frame switch timeout retries once with fewer tabs and keeps actionable diagnostics', async () => {
+		const prepared = readJobRecord(ctx.sandbox, ctx.prepareJob.jobId);
+		const ws = path.join(ctx.sandbox.serviceDir, '.remotion-mcp/cache/projects', prepared.projectId, 'workspaces', prepared.result.environmentKey);
+		const cli = remotionCliScript(ws);
+		const original = fs.readFileSync(cli, 'utf8');
+		const output = 'out/timeout-retry.mp4';
+		try {
+			// Replay the CLI failure at the subprocess boundary. The successful retry runs
+			// the project's real renderer and must produce a decodable artifact.
+			for (const persistent of [true, false]) {
+				const inject = `
+if (process.argv[2] === 'render') {
+	const fs = require('node:fs');
+	const output = process.argv[5];
+	if (fs.existsSync(output)) throw Error('Partial output survived retry');
+	if (!process.argv.includes('--timeout=60000')) throw Error('Missing delayRender override');
+	if (${persistent} || !process.argv.includes('--concurrency=1')) {
+		fs.writeFileSync(output, 'partial');
+		console.log('Concurrency          ' + (process.argv.includes('--concurrency=1') ? '1x' : '2x'));
+		console.log('[Tab 1] render warning');
+		for (let i = 0; i < 100; i++) console.log('Rendered 27/60');
+		console.log('An error occurred while rendering frame 28:');
+		console.log(' Error  A delayRender() "Setting the current frame to 28" was called but not cleared after 58000ms.');
+		console.log('1266 │ const called = Error()');
+		process.exitCode = 1;
+		return;
+	}
+}
+`;
+				fs.writeFileSync(cli, original.replace(/^(#![^\n]*\n)?/, (header) => header + inject));
+				const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic',
+					concurrency: 2, timeoutInMilliseconds: 60000, output});
+				expect(sub.isError, sub.text).toBe(false);
+				const {job} = await waitForJob(ctx.client, sub.data.jobId);
+				const log = await readFullLog(ctx.client, job.jobId);
+				expect(log.match(/Restarting the render once/g)).toHaveLength(1);
+				expect(job.warnings).toContainEqual(expect.stringContaining('frame 28'));
+				if (persistent) {
+					expect(job.error).toMatchObject({code: 'FRAME_TIMEOUT', details: {frame: 28, framesRendered: 27, totalFrames: 60, attempt: 2, concurrency: 1, browserConsole: ['[Tab 1] render warning']}});
+					expect(job.error.details.log.join('\n')).not.toContain('1266 │');
+					expect(log.match(/Rendered 27\/60/g)).toHaveLength(2);
+					expect(job.artifact).toBeNull();
+				} else {
+					expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+					expect(job.artifact.media.frames).toBe(60);
+				}
+			}
+		} finally { fs.writeFileSync(cli, original); }
 	});
 
 	it('F14: a render reports ordered phases and progress, then a stable terminal state', async () => {

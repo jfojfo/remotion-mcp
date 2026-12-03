@@ -54,6 +54,21 @@ describe('F13 queue and concurrency', () => {
 		expect(Date.parse(b.startedAt)).toBeGreaterThanOrEqual(Date.parse(a.finishedAt));
 	});
 
+	it('F13: a preview takes the next slot ahead of a queued video without interrupting the active render', async () => {
+		const first = await render(client, ctx.project, 'out/before-preview.mp4');
+		const queued = await render(client, ctx.project, 'out/after-preview.mp4');
+		const preview = await call(client, 'render_contact_sheet', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', frames: [1, 8]});
+		expect(preview.isError, preview.text).toBe(false);
+		expect((await job(client, preview.data.jobId)).queuePosition).toBe(1);
+		expect((await job(client, queued)).queuePosition).toBe(2);
+		const last = (await waitForJob(client, queued)).job;
+		const sheet = await job(client, preview.data.jobId);
+		const active = await job(client, first);
+		expect([active.status, sheet.status, last.status]).toEqual(['succeeded', 'succeeded', 'succeeded']);
+		expect(Date.parse(active.finishedAt)).toBeLessThanOrEqual(Date.parse(sheet.startedAt));
+		expect(Date.parse(sheet.finishedAt)).toBeLessThanOrEqual(Date.parse(last.startedAt));
+	});
+
 	it('F13: with maxConcurrentJobs=2 two different projects render at the same time', async () => {
 		await server.stop();
 		writeServiceConfig(ctx.sandbox, {...testBrowserConfig(), maxConcurrentJobs: 2});

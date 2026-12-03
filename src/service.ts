@@ -39,7 +39,7 @@ import {
 	type JobType,
 } from './store.js';
 import {probeToolchain, requireToolchain, which} from './toolchain.js';
-import {verifyMp4, verifyPng} from './verify.js';
+import {verifyMedia, verifyPng} from './verify.js';
 import {
 	opTmpDir,
 	prepareWorkspace,
@@ -67,11 +67,12 @@ type OperationRecord = {opId: string; projectId: string; operation: string; proc
 const MAX_INPUT_PROPS_BYTES = 1024 * 1024;
 const CANCEL_WAIT_MS = 10_000;
 const PROGRESS_PERSIST_MS = 1000;
+const PREVIEW_PRIORITY_WINDOW_MS = 5 * 60_000;
 const SERVER_INFO_PROBE_TTL_MS = 5 * 60_000;
 
 const now = () => new Date().toISOString();
 const boundedText = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/, '');
-export type JobQuery = {jobId: string; logCursor?: number; maxLogBytes?: number; view?: 'summary' | 'details'; waitMs?: number; sinceRevision?: number};
+export type JobQuery = {jobId: string; logCursor?: number; maxLogBytes?: number; view?: 'summary' | 'details'; waitMs?: number; waitFor?: 'revision' | 'terminal' | 'phase'; sinceRevision?: number};
 
 export type ServerInfo = Record<string, unknown>;
 
@@ -607,6 +608,10 @@ export class Service {
 		await assertProjectOnDisk(ref, this.config.homeDir);
 		await this.assertEntryOnDisk(ref, entry);
 		const params: JobParams = {entry, ...(type === 'prepare' ? {} : parseRenderOptions(type, args))};
+		if (params.concurrency !== undefined) {
+			const max = Math.min(os.availableParallelism(), this.config.renderConcurrency ?? Infinity);
+			if (params.concurrency > max) throw new ToolError('INVALID_ARGUMENT', `concurrency must not exceed ${max}`, {max});
+		}
 		let outputRel: string | null = null;
 		if (type !== 'prepare') {
 			const delivery = args.delivery ?? this.config.defaultDelivery;
@@ -619,8 +624,9 @@ export class Service {
 			}
 			params.compositionId = args.compositionId;
 			params.inputProps = this.validateInputProps(args.inputProps);
-			const extension = type === 'render' ? params.codec === 'prores' ? '.mov' : '.mp4' : '.png';
-			outputRel = parseOutputPath(args.output ?? `out/${type === 'render' ? 'video' : type === 'contact' ? 'contact-sheet' : 'still'}${extension}`, extension);
+			const renderFormat = {h264: ['video', '.mp4'], prores: ['video', '.mov'], wav: ['audio', '.wav']} as const;
+			const [basename, extension] = type === 'render' ? renderFormat[params.codec ?? 'h264'] : [type === 'contact' ? 'contact-sheet' : 'still', '.png'] as const;
+			outputRel = parseOutputPath(args.output ?? `out/${basename}${extension}`, extension);
 			params.output = outputRel;
 			if (type === 'still') {
 				const frame = args.frame ?? 0;
@@ -658,7 +664,18 @@ export class Service {
 		});
 		if (outputRel && params.delivery === 'shared') this.outputs.set(this.outputKey(ref.projectId, outputRel), job.jobId);
 		this.jobLog(job.jobId).append(`Job ${job.jobId} (${type}) accepted for ${ref.project}`);
-		this.queue.push(job.jobId);
+		let position = this.queue.length;
+		if (type === 'still' || type === 'contact') {
+			// Pass newly queued renders, preserving prepare barriers and preview order.
+			// Older renders keep their place even under a continuous stream of previews.
+			const cutoff = Date.now() - PREVIEW_PRIORITY_WINDOW_MS;
+			while (position > 0) {
+				const ahead = this.store.get(this.queue[position - 1]);
+				if (ahead?.type !== 'render' || Date.parse(ahead.createdAt) <= cutoff) break;
+				position--;
+			}
+		}
+		this.queue.splice(position, 0, job.jobId);
 		setImmediate(() => this.pump());
 		return {jobId: job.jobId, status: job.status, type, project: ref.project, createdAt: job.createdAt};
 	}
@@ -870,7 +887,7 @@ export class Service {
 		const renderDir = path.join(tmp, 'render');
 		await fsp.mkdir(renderDir, {recursive: true});
 		const propsFile = await writePropsFile(tmp, params.inputProps ?? {});
-		const outFile = path.join(renderDir, job.type === 'render' ? params.codec === 'prores' ? 'video.mov' : 'video.mp4' : 'still.png');
+		const outFile = path.join(renderDir, job.type === 'render' ? `render${path.extname(params.output!).toLowerCase()}` : 'still.png');
 		const instrument = await instrumentBrowser(tmp, browserExecutable, toolchain, params.gl);
 		let composition: CompositionInfo | undefined;
 		if (job.type === 'render' && (params.frameRange || params.scale !== undefined)) {
@@ -909,7 +926,7 @@ export class Service {
 			const cells = await assembleContact({dir: framesDir, output: outFile, frames: params.frames!, columns: params.columns ?? 3, fps: meta.fps});
 			this.store.update(job.jobId, {result: {cells}});
 		} else {
-			await renderVideo(common);
+			await renderVideo({...common, onRetry: warning => this.store.update(job.jobId, {warnings: [...job.warnings, warning]})});
 		}
 		if (!fs.existsSync(outFile)) {
 			throw new ToolError('RENDER_FAILED', 'Renderer exited successfully but produced no file', {log: ctx.tail()});
@@ -918,10 +935,11 @@ export class Service {
 		ctx.progress('verify', {ratio: 0});
 		const media = job.type !== 'render'
 			? await verifyPng(outFile)
-			: await verifyMp4({file: outFile, ws: ready.workspace, toolchain, config: this.config, ctx, expected: {
+			: await verifyMedia({file: outFile, ws: ready.workspace, toolchain, config: this.config, ctx, expected: {
 				codec: params.codec ?? 'h264', pixelFormat: params.pixelFormat,
 				proResProfile: params.codec === 'prores' ? params.proResProfile : undefined,
 				...(params.frameRange ? {frames: params.frameRange[1] - params.frameRange[0] + 1} : {}),
+				...(params.codec === 'wav' && composition ? {fps: composition.fps} : {}),
 				...(params.scale !== undefined && composition ? {width: composition.width * params.scale, height: composition.height * params.scale} : {}),
 			}});
 		const gpu = JSON.parse(ctx.redact(JSON.stringify(await instrument.read())));
@@ -1022,7 +1040,11 @@ export class Service {
 		if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 20_000 || (a.sinceRevision !== undefined && (!Number.isSafeInteger(a.sinceRevision) || a.sinceRevision < 0))) throw new ToolError('INVALID_ARGUMENT', 'waitMs must be 0..20000 and sinceRevision must be a non-negative safe integer');
 		const deadline = performance.now() + waitMs;
 		const revision = a.sinceRevision ?? initial.revision;
-		while (!signal?.aborted && !isTerminal(this.store.get(a.jobId)!.status) && (this.store.get(a.jobId)!.revision ?? 0) === revision && performance.now() < deadline) {
+		while (!signal?.aborted && performance.now() < deadline) {
+			const job = this.store.get(a.jobId)!;
+			if (isTerminal(job.status)) break;
+			if (a.waitFor === 'phase' && (job.phase !== initial.phase || job.status !== initial.status)) break;
+			if ((a.waitFor ?? 'revision') === 'revision' && (job.revision ?? 0) !== revision) break;
 			await delay(Math.max(1, Math.min(100, deadline - performance.now())), undefined, {signal}).catch(() => undefined);
 		}
 		return this.getJob(a.jobId, a.logCursor, a.maxLogBytes, a.view);
