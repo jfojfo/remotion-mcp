@@ -104,6 +104,11 @@ export const createHttpServer = (service: Service, config: ResolvedConfig, acces
 					return done(200);
 				}
 				if (url.pathname.startsWith('/artifacts/') && (req.method === 'GET' || req.method === 'HEAD')) {
+					const jobStatus = service.pendingArtifactStatus(url.pathname);
+					if (jobStatus) {
+						sendJson(res, 409, {error: 'ARTIFACT_NOT_READY', jobStatus}, {'cache-control': 'no-store', 'retry-after': '2'});
+						return done(409, 'ARTIFACT_NOT_READY');
+					}
 					const lease = await service.artifacts.open(url.pathname);
 					try {
 						const {artifact, handle} = lease;

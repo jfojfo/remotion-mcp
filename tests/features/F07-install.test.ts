@@ -91,6 +91,20 @@ describe('F07 Mac dependency installation', () => {
 		await client.close();
 	});
 
+	it('F07: missing tsconfig for a TypeScript config reports the CLI configuration error', async () => {
+		const dir = sb.projectAbs('missing-tsconfig');
+		copyFixture('basic', dir);
+		fs.unlinkSync(path.join(dir, 'tsconfig.json'));
+		fs.writeFileSync(path.join(dir, 'remotion.config.ts'), 'export {};');
+		const client = await connect(server.url);
+		try {
+			const sub = await call(client, 'prepare_project', {project: '~/work/project/missing-tsconfig'});
+			const {job} = await waitForJob(client, sub.data.jobId);
+			expect(job.error?.code, JSON.stringify(job.error)).toBe('PROJECT_CONFIG_INVALID');
+			expect(job.error.details.diagnostics.join(' ')).toContain('tsconfig.json');
+		} finally { await client.close(); }
+	});
+
 	it('F07: missing lock file → PROJECT_LOCK_REQUIRED, environment not ready', async () => {
 		copyFixture('basic', sb.projectAbs('nolock'));
 		fs.rmSync(path.join(sb.projectAbs('nolock'), 'package-lock.json'));

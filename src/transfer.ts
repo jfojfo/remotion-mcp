@@ -32,7 +32,7 @@ export const uploadProject = async ({directory, name, url}: {directory: string; 
 		const endpoint = transferUrl(url, '/projects'); endpoint.searchParams.set('name', name);
 		const response = await fetch(endpoint, {method: 'POST', headers: {'content-type': 'application/gzip', 'content-length': String((await fsp.stat(file)).size)}, body: Readable.toWeb(fs.createReadStream(file)) as unknown as BodyInit, duplex: 'half', redirect: 'error'} as RequestInit & {duplex: string});
 		if (!response.ok) throw new Error(`Upload failed (${response.status}): ${await response.text()}`);
-		const result = await response.json() as {project: string; projectId: string; projectVersion: string; files: number; totalBytes: number};
+		const result = await response.json() as {warnings?: string[]; project: string; projectId: string; projectVersion: string; files: number; totalBytes: number};
 		if (result.projectVersion !== snapshot.digest) throw new Error('Uploaded project digest does not match the local snapshot');
 		return result;
 	} finally { await fsp.rm(temp, {recursive: true, force: true}); }

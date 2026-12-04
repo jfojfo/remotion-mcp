@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {PNG} from 'pngjs';
@@ -29,10 +30,49 @@ describe('F23 contact sheets', () => {
 		expect(info.data.browser.lastRenderGpu.jobId).toBe(job.jobId);
 	});
 
+	it('F23: shared-page rendering preserves the verified PNG for unordered sparse frames', async () => {
+		const options = {frames: [45, 3, 10], gl: 'swangle', scale: 0.5, columns: 2};
+		const single = await submit({...options, output: 'out/single.png'});
+		const reused = await submit({...options, reusePage: true, failFast: true, output: 'out/reused.png'});
+		const first = (await waitForJob(ctx.client, single.data.jobId)).job;
+		const second = (await waitForJob(ctx.client, reused.data.jobId)).job;
+		expect(second.status, JSON.stringify(second.error)).toBe('succeeded');
+		expect(second.artifact.sha256).toBe(first.artifact.sha256);
+	});
+
 	it('F23: rejects empty, duplicate and excessive requests before queueing', async () => {
 		for (const frames of [[], [1, 1], Array.from({length: 25}, (_, i) => i)]) {
 			expect((await submit({frames, output: 'out/invalid.png'})).isError).toBe(true);
 		}
+	});
+
+	it('F23: a broken frame preserves its neighbours and reports the failed frame', async () => {
+		const src = path.join(ctx.sandbox.projectAbs('demo'), 'src/Basic.tsx');
+		const original = fs.readFileSync(src, 'utf8');
+		const inputProps = {title: 'proof'};
+		try {
+			fs.writeFileSync(src, original.replace('const markerColor', "if (frame === 10) throw Error('broken tenth frame');\n const markerColor"));
+			const sub = await submit({frames: [0, 10, 45], reusePage: true, inputProps, timeoutInMilliseconds: 12000, delivery: 'download', output: 'out/check space.png'});
+			expect(sub.data.queuePosition).toBeGreaterThan(0);
+			const {projectId} = JSON.parse(fs.readFileSync(path.join(ctx.sandbox.serviceDir, '.remotion-mcp/data/state/jobs', sub.data.jobId + '.json'), 'utf8'));
+			const url = new URL('/artifacts/' + projectId + '/' + sub.data.jobId + '/out/check%20space.png', ctx.server.url);
+			expect((await fetch(url, {method: 'HEAD'})).status).toBe(409);
+			expect(await (await fetch(url)).json()).toMatchObject({error: 'ARTIFACT_NOT_READY'});
+			expect((await fetch(url + 'x')).status).toBe(404);
+			const {job} = await waitForJob(ctx.client, sub.data.jobId);
+			expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
+			expect(job.result.failedFrames).toEqual([{frame: 10, error: expect.stringContaining('broken tenth frame')}]);
+			expect(job.params.inputProps).toEqual(inputProps);
+			const summary = (await call(ctx.client, 'get_render_job', {jobId: job.jobId})).data;
+			expect(summary.result.partial).toBe(true);
+			expect(summary.params.inputProps).toBeUndefined();
+			expect(summary.inputPropsSha256).toBe(crypto.createHash('sha256').update(JSON.stringify(inputProps)).digest('hex'));
+			const image = PNG.sync.read(Buffer.from(await (await fetch(url)).arrayBuffer()));
+			const rgb = (x: number) => [...image.data.subarray((36 * image.width + x) * 4, (36 * image.width + x) * 4 + 3)];
+			expect([rgb(10), rgb(170), rgb(330)]).toEqual([[255, 0, 0], [255, 255, 255], [0, 0, 255]]);
+			const strict = await submit({frames: [0, 10], failFast: true});
+			expect((await waitForJob(ctx.client, strict.data.jobId)).job.status).toBe('failed');
+		} finally { fs.writeFileSync(src, original); }
 	});
 
 	it('F23: an out-of-range frame fails the whole batch without publishing', async () => {

@@ -68,6 +68,15 @@ Prepare again whenever `package.json` or `package-lock.json` changes; other tool
   before rendering video. Previews can pass video jobs queued for less than five minutes. An
   active job or an earlier prepare for the same workspace must finish first.
 
+A contact sheet accepts 1–24 distinct frames. It retries a frame error once. A verified sheet with
+missing frames has job status `succeeded`, `result.partial: true` and ERR cells. Details include
+`result.failedFrames` with frame numbers and errors. Use `failFast: true` to stop at the first error.
+For expensive initialization, `reusePage: true` renders the selected frames on one page
+(Remotion 4.x from 4.0.541). This uses video-frame rendering. Leave it off for projects that
+depend on still-only behavior. If the batch errors, the service keeps completed frames and
+renders the remaining cells individually unless `failFast` is set.
+Invalid requests, all frames failing or the batch exceeding its server deadline fail the job.
+
 ## 5. Render
 
 `submit_render` with `project`, `entry`, `compositionId`, optional `inputProps` and `output`
@@ -78,7 +87,16 @@ Prepare again whenever `package.json` or `package-lock.json` changes; other tool
   `out/audio.wav` by default. It accepts `frameRange` for checking a short section.
 - `concurrency` sets the number of parallel frames, up to the server's configured limit and available
   CPUs. `timeoutInMilliseconds` sets Remotion's delayRender timeout (minimum 7000 ms), e.g. `60000`. Omit these options
-  to use the existing service and project defaults.
+  to use the existing service and project defaults. All three render tools accept
+  `timeoutInMilliseconds` for renderer waits. The server separately limits the render process with
+  `limits.timeoutsMs.stillMs` (still or whole sheet) or `renderMs` (video, including retries).
+  Bundle and verification have their own deadlines. A 300000 ms renderer wait allows a film to run longer than five minutes.
+- For H.264 delivery, try `imageFormat: "png", pixelFormat: "yuv420p", colorSpace: "bt709"`
+  and check `artifact.media.colorRange`. For high-detail scenes try `crf: 25, x264Preset: "slow",
+  maxRate: "20M", bufferSize: "40M"`. Render a representative motion segment before estimating final size.
+- Submission and job status include the one-based pending queue position. Running jobs and project locks
+  affect start time. Summary includes `inputPropsSha256`; details also include `params.inputProps`.
+  If a status connection resets, query the same job ID again.
 - `frameRange: [start, end]` is zero-based and inclusive: `[0, 29]` renders 30 frames. Omit it for
   the full composition. Draft quickly with `scale: 0.5` and a short `frameRange`.
 - Poll `get_render_job`; `progress` and `timing.frameEtaSeconds` track the frame stage. The job only
@@ -89,7 +107,7 @@ Prepare again whenever `package.json` or `package-lock.json` changes; other tool
 
 From a succeeded job's `artifact`: `GET <base><artifact.downloadPath>` with no Authorization header
 (Range resume supported). Check the local byte count equals `artifact.bytes` and the SHA-256 equals
-`artifact.sha256` before using the file. Artifacts expire at `artifact.expiresAt`.
+`artifact.sha256` before using the file. An exact pending output path returns HTTP 409 with `ARTIFACT_NOT_READY`. Unknown paths return 404. Artifacts expire at `artifact.expiresAt`.
 
 ```bash
 curl -q --fail -o final.mp4 "<base><artifact.downloadPath>"
@@ -100,7 +118,9 @@ sha256sum final.mp4        # macOS: shasum -a 256 final.mp4; compare with artifa
 
 - `cleanup_project` with `project` deletes the server's dependency cache and temp files (keeps uploaded
   sources and artifacts). The next prepare reinstalls.
-- Delete source revisions you no longer need:
+- All revisions under the same project ID share the dependency cache. One cleanup is sufficient.
+- Use `list_project_revisions` with an uploaded handle and `delete_project_revision` with the exact
+  handle to remove its source through the authenticated MCP connection. The HTTP equivalent is
   `DELETE <base>/projects/<project-id>/<revision>` (the handle without `upload:`) with the Bearer
   token. Neither step deletes downloadable artifacts.
 - `cancel_render_job` stops a queued or running job.
@@ -137,6 +157,7 @@ Job errors:
 | `PROJECT_NOT_READY` | Dependencies changed since the last prepare, or the cache was cleaned | `prepare_project` again |
 | `PROJECT_BUSY` | Another job holds this project | Wait for it or cancel it |
 | `ENTRY_NOT_FOUND` | `entry` is not in the upload | Use the project-relative path, e.g. `src/index.ts` |
+| `PROJECT_CONFIG_INVALID` | Remotion CLI could not load the project TypeScript configuration | Include the file named in diagnostics and upload again |
 | `BUNDLE_FAILED` | Syntax error, missing import or undeclared package | Read `diagnostics`; fix and re-upload |
 | `COMPOSITION_NOT_FOUND` / `FRAME_OUT_OF_RANGE` | Wrong id or frame | Take both from `list_compositions` |
 | `ASSET_LOAD_FAILED` | File missing from `public/`, or a remote URL failed | Contract rule 11 |

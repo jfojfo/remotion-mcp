@@ -14,7 +14,7 @@ import {parseRelativePath, projectIdFor, type ProjectRef} from './paths.js';
 import {isIgnored, takeSnapshot} from './snapshot.js';
 
 export const UPLOAD_HANDLE = /^upload:([A-Za-z0-9_-]+-[a-f0-9]{12})\/([a-f0-9]{64})$/;
-type UploadedProject = {project: string; projectId: string; projectVersion: string; name: string; files: number; totalBytes: number};
+type UploadedProject = {warnings?: string[]; project: string; projectId: string; projectVersion: string; name: string; files: number; totalBytes: number};
 export const byteLimit = (max: number) => {
 	let bytes = 0;
 	return new Transform({transform(chunk: Buffer, _encoding, cb) {
@@ -72,13 +72,16 @@ export class ProjectUploads {
 			const snapshot = await takeSnapshot({projectAbs: unpacked, destDir: path.join(tmp, 'source'), limits: this.config.snapshot});
 			const id = projectIdFor(`upload:${name}`), version = snapshot.digest;
 			const handle = `upload:${id}/${version}`;
+			const hasTypeScriptConfig = snapshot.files.some(f => f.path === 'remotion.config.ts');
+			const warning = hasTypeScriptConfig && !snapshot.files.some(f => f.path === 'tsconfig.json')
+				? {warnings: ['Include tsconfig.json at the project root so Remotion can load remotion.config.ts.']} : {};
 			const existing = readJsonFile<UploadedProject>(this.stateFile(id, version));
-			if (existing && fs.existsSync(path.join(this.config.storage.uploadedProjectsDir, id, version))) return existing;
+			if (existing && fs.existsSync(path.join(this.config.storage.uploadedProjectsDir, id, version))) return {...existing, ...warning};
 			if (await treeSize(this.config.storage.uploadedProjectsDir) + snapshot.totalBytes > this.config.uploads.maxStoredBytes) throw new ToolError('PROJECT_CAPACITY', 'Uploaded project storage is full; delete unused revisions first');
 			const dir = path.join(this.config.storage.uploadedProjectsDir, id);
 			await fsp.mkdir(dir, {recursive: true, mode: 0o700});
 			if ((await fsp.lstat(dir)).isSymbolicLink()) throw new ToolError('UPLOAD_INVALID', 'Project storage must not be a symlink');
-			const rec: UploadedProject = {project: handle, projectId: id, projectVersion: version, name, files: snapshot.files.length, totalBytes: snapshot.totalBytes};
+			const rec: UploadedProject = {...warning, project: handle, projectId: id, projectVersion: version, name, files: snapshot.files.length, totalBytes: snapshot.totalBytes};
 			// Persist identity first. If interrupted before rename, retry can fill in the
 			// missing revision instead of leaving an unregistered directory behind.
 			writeJsonAtomic(this.stateFile(id, version), rec);
@@ -92,6 +95,14 @@ export class ProjectUploads {
 			this.uploading = false;
 		}
 	}
+	async listRevisions(handle: string) {
+		const ref = this.resolve(handle);
+		const entries = await fsp.readdir(path.dirname(ref.absPath), {withFileTypes: true});
+		const revisions = entries.filter(entry => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name))
+			.map(entry => `upload:${ref.projectId}/${entry.name}`).sort();
+		return {projectId: ref.projectId, revisions};
+	}
+
 	async remove(handle: string) {
 		const ref = this.resolve(handle);
 		await fsp.rm(ref.absPath, {recursive: true, force: true});

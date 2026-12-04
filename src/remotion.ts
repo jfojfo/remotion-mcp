@@ -112,6 +112,7 @@ const runCli = async (run: CliRun) => {
 	if (outcome.timedOut) {
 		throw new ToolError('OPERATION_TIMEOUT', `${run.label} did not finish within ${Math.round(run.timeoutMs / 1000)} s`, {
 			phase: run.phase,
+			timeoutScope: 'server-operation',
 			timeoutMs: run.timeoutMs,
 			log: diagnosticTail(lines).map(run.ctx.redact),
 		});
@@ -121,6 +122,7 @@ const runCli = async (run: CliRun) => {
 		const match = code === 'FRAME_TIMEOUT' ? frameTimeout.exec(lines.map(line => line.trim()).join('\n')) : null;
 		const message = match ? `Timed out switching to frame ${match[2]} after ${match[3]} ms` : MESSAGES[code] ?? run.fallbackMessage;
 		throw new ToolError(code, message, {
+			...(code === 'FRAME_TIMEOUT' || code === 'OPERATION_TIMEOUT' ? {timeoutScope: 'renderer'} : {}),
 			...(match ? {frame: Number(match[2]), label: match[1], delayMs: Number(match[3])} : {}),
 			phase: run.phase,
 			exitCode: outcome.exitCode,
@@ -398,10 +400,10 @@ export const renderOptionFlags = (p: RenderOptions, still = false): string[] => 
 	const args: string[] = [];
 	if (p.gl !== undefined) args.push(`--gl=${p.gl}`);
 	if (p.scale !== undefined) args.push(`--scale=${p.scale}`);
-	if (still) return args;
 	if (p.timeoutInMilliseconds !== undefined) args.push(`--timeout=${p.timeoutInMilliseconds}`);
+	if (still) return args;
 	if (p.frameRange) args.push(`--frames=${p.frameRange[0]}-${p.frameRange[1]}`);
-	for (const [key, flag] of [['crf', 'crf'], ['pixelFormat', 'pixel-format'], ['colorSpace', 'color-space'], ['imageFormat', 'image-format'], ['x264Preset', 'x264-preset'], ['videoBitrate', 'video-bitrate'], ['proResProfile', 'prores-profile'], ['hardwareAcceleration', 'hardware-acceleration']] as const) {
+	for (const [key, flag] of [['crf', 'crf'], ['pixelFormat', 'pixel-format'], ['colorSpace', 'color-space'], ['imageFormat', 'image-format'], ['x264Preset', 'x264-preset'], ['videoBitrate', 'video-bitrate'], ['maxRate', 'max-rate'], ['bufferSize', 'buffer-size'], ['proResProfile', 'prores-profile'], ['hardwareAcceleration', 'hardware-acceleration']] as const) {
 		if (p[key] !== undefined) args.push(`--${flag}=${p[key]}`);
 	}
 	return args;
@@ -411,14 +413,14 @@ export const renderContact = async (args: {
 	ws: string; serveUrl: string; compositionId: string; browserExecutable: string;
 	toolchain: Toolchain; ctx: OpContext; env: NodeJS.ProcessEnv; config: ResolvedConfig;
 	options: ContactOptions; inputProps: Record<string, unknown>; outDir: string;
-}): Promise<{fps: number}> => {
+}): Promise<{fps: number; failedFrames: {frame: number; error: string}[]}> => {
 	args.ctx.progress('render', {step: 'frames', current: 0, total: args.options.frames.length, ratio: 0});
 	const result = await runCli({
 		ws: args.ws, toolchain: args.toolchain, ctx: args.ctx, env: args.env,
 		phase: 'render', timeoutMs: args.config.timeouts.stillMs,
 		command: args.toolchain.nodePath, args: [path.join(HELPERS_DIR, 'render-contact.cjs')],
 		label: 'contact sheet frames', fallbackCode: 'RENDER_FAILED', fallbackMessage: 'Rendering contact sheet frames failed',
-		input: JSON.stringify({...args.options, serveUrl: args.serveUrl, compositionId: args.compositionId, browserExecutable: args.browserExecutable, inputProps: args.inputProps, outDir: args.outDir, timeoutMs: Math.max(MIN_REMOTION_TIMEOUT_MS, args.config.timeouts.stillMs), scale: args.options.scale ?? 0.25}),
+		input: JSON.stringify({...args.options, serveUrl: args.serveUrl, compositionId: args.compositionId, browserExecutable: args.browserExecutable, inputProps: args.inputProps, outDir: args.outDir, timeoutMs: args.options.timeoutInMilliseconds ?? Math.max(MIN_REMOTION_TIMEOUT_MS, args.config.timeouts.stillMs), scale: args.options.scale ?? 0.25}),
 		onLine: line => {
 			const m = /^Rendered (\d+)\/(\d+)/.exec(line);
 			if (m) args.ctx.progress('render', {step: 'frames', current: Number(m[1]), total: Number(m[2]), ratio: Number(m[1]) / Number(m[2])});

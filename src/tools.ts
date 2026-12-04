@@ -18,13 +18,15 @@ export const TOOL_NAMES = [
 	'get_render_job',
 	'cancel_render_job',
 	'cleanup_project',
+	'list_project_revisions',
+	'delete_project_revision',
 ] as const;
 
 const project = z
 	.string()
 	.min(3)
 	.describe('Immutable uploaded project handle returned by HTTP POST /projects or the client upload command (upload:<id>/<revision>). Call get_server_info and read fileTransfer for upload/download routes, authentication, archive requirements, limits and examples. Also accepts a legacy Home-relative shared project path, e.g. "~/work/project/demo"; only legacy paths are resolved against the server account\'s Home.');
-const entry = z.string().min(1).describe('Entry file relative to the project root, e.g. "src/index.ts".');
+const entry = z.string().min(1).default('src/index.ts').describe('Entry file relative to the project root, default "src/index.ts".');
 const inputProps = z
 	.record(z.string(), z.unknown())
 	.optional()
@@ -44,6 +46,7 @@ const progressShape = z
 	.nullable();
 const jobStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 const submitOutput = {
+	queuePosition: z.number(),
 	jobId: z.string(),
 	status: jobStatus,
 	type: z.enum(['prepare', 'still', 'render', 'contact']),
@@ -185,7 +188,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		'render_still',
 		{
 			title: 'Render a PNG preview frame',
-			description: 'Queues a PNG render of one frame. Parameters: project, entry, compositionId, frame, inputProps, scale, gl, delivery, overwrite, output. output is a logical PNG name, not a project file. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. delivery:shared and overwrite are legacy shared-output options only. Default delivery stores an immutable server artifact for HTTP download. Returns a jobId immediately; the job succeeds only after the PNG was decoded and delivered.',
+			description: 'Queues a PNG render of one frame. Parameters: project, entry, compositionId, frame, inputProps, timeoutInMilliseconds, scale, gl, delivery, overwrite, output. output is a logical PNG name, not a project file. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. delivery:shared and overwrite are legacy shared-output options only. Default delivery stores an immutable server artifact for HTTP download. Returns a jobId immediately; the job succeeds only after the PNG was decoded and delivered.',
 			inputSchema: z.strictObject({
 				project,
 				entry,
@@ -204,7 +207,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 
 	server.registerTool('render_contact_sheet', {
 		title: 'Render a labelled PNG contact sheet',
-		description: 'Queues 1..24 distinct frames in caller order, sharing one snapshot, bundle and browser. Parameters: project, entry, compositionId, inputProps, frames, columns, scale, gl, delivery, overwrite, output. Default delivery:download returns a public HTTP downloadPath; output is a logical name. delivery:shared and overwrite are legacy options. Produces a verified PNG labelled with frame numbers and seconds. Default scale 0.25, columns 3; at most 16 million pixels including labels. Any failed frame fails the entire job.',
+		description: 'Queues 1..24 distinct frames in caller order, sharing one snapshot, bundle and browser. Parameters: project, entry, compositionId, inputProps, frames, columns, scale, gl, delivery, overwrite, output. Default delivery:download returns a public HTTP downloadPath; output is a logical name. delivery:shared and overwrite are legacy options. Produces a verified PNG labelled with frame numbers and seconds. Default scale 0.25, columns 3; at most 16 million pixels including labels. Frame errors retry once and appear as ERR cells with result.partial; failFast:true stops immediately.',
 		inputSchema: z.strictObject({project, entry, compositionId, inputProps, ...contactFields, output: z.string().min(1).optional().describe('Logical PNG path inside out/, default out/contact-sheet.png.')}),
 		outputSchema: submitOutput,
 	}, wrap((a: Parameters<Service['submit']>[1]) => service.submit('contact', a)));
@@ -213,7 +216,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		'submit_render',
 		{
 			title: 'Render H.264 MP4, ProRes MOV or WAV audio',
-			description: 'Queues a project-local CLI render. Parameters: project, entry, compositionId, inputProps, output, frameRange, concurrency, timeoutInMilliseconds, codec, crf, scale, pixelFormat, colorSpace, imageFormat, x264Preset, videoBitrate, proResProfile, hardwareAcceleration, gl, delivery, overwrite. Default delivery:download stores an immutable artifact; output is a logical name and does not write into project out/. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. frameRange is zero-based and inclusive; omitted renders the full composition. Per-call encoding options override project defaults. H.264 requires .mp4; ProRes requires .mov and uses proResProfile. WAV renders the audio track alone and requires .wav. Verified by ffprobe and full decode before publishing. For delivery:shared only, existing files require overwrite:true.',
+			description: 'Queues a project-local CLI render. Parameters: project, entry, compositionId, inputProps, output, frameRange, concurrency, timeoutInMilliseconds, codec, crf, scale, pixelFormat, colorSpace, imageFormat, x264Preset, videoBitrate, maxRate, bufferSize, proResProfile, hardwareAcceleration, gl, delivery, overwrite. Default delivery:download stores an immutable artifact; output is a logical name and does not write into project out/. Retrieve with public HTTP GET/HEAD at artifact.downloadPath; no Authorization header is required. frameRange is zero-based and inclusive; omitted renders the full composition. Per-call encoding options override project defaults. H.264 requires .mp4; ProRes requires .mov and uses proResProfile. WAV renders the audio track alone and requires .wav. Verified by ffprobe and full decode before publishing. For delivery:shared only, existing files require overwrite:true.',
 			inputSchema: z.strictObject({
 				project,
 				entry,
@@ -251,6 +254,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 				phase: z.string().nullable(),
 				progress: progressShape,
 				queuePosition: z.number().nullable(),
+				inputPropsSha256: z.string().optional(),
 				params: z.record(z.string(), z.unknown()),
 				createdAt: z.string(),
 				startedAt: z.string().nullable(),
@@ -323,6 +327,22 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		},
 		wrap((a: {project: string}) => service.cleanupProject(a)),
 	);
+
+	server.registerTool('list_project_revisions', {
+		title: 'List uploaded source revisions',
+		description: 'Pass an upload handle to list stored source revisions of the same logical project.',
+		inputSchema: z.strictObject({project}),
+		outputSchema: {projectId: z.string(), revisions: z.array(z.string())},
+		annotations: {readOnlyHint: true},
+	}, wrap((a: {project: string}) => service.uploads.listRevisions(a.project)));
+
+	server.registerTool('delete_project_revision', {
+		title: 'Delete one uploaded source revision',
+		description: 'Deletes the exact upload handle through the authenticated MCP connection. Preserves other revisions, caches and artifacts.',
+		inputSchema: z.strictObject({project}),
+		outputSchema: {project: z.string(), status: z.literal('deleted')},
+		annotations: {destructiveHint: true, idempotentHint: true},
+	}, wrap((a: {project: string}) => service.deleteUpload(a.project)));
 
 	return server;
 };

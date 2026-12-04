@@ -88,12 +88,14 @@ remotion.config.ts    optional
     `delayRender()`, or use `@remotion/google-fonts` (fetched from the network at render time).
 14. **Props.** `defaultProps` and `inputProps` are JSON. `inputProps` passed to a tool are merged
     over `defaultProps`; use `calculateMetadata` to derive duration or size from props.
-15. **Project config.** `remotion.config.ts` is read by the bundle step (e.g. a webpack override) and
+15. **Project config.** Include root-level `tsconfig.json` when shipping `remotion.config.ts`. `remotion.config.ts` is read by the bundle step (e.g. a webpack override) and
     by `render_still` and `submit_render` (e.g. `Config.setCrf()`, `setPixelFormat()`,
     `setProResProfile()`); per-call tool options override it. The server always sets the codec
     (`codec`, default H.264), the still image format (PNG), the props, the browser and the log level,
     and the frame concurrency when the operator configured one, so those config settings never
     apply. `render_contact_sheet` and `list_compositions` ignore its render settings.
+
+For synthesized Web Audio, render to WAV with `OfflineAudioContext` before upload. Pack the WAV in `public/` and add `<Html5Audio src={staticFile("sound.wav")} />` to the composition to include its audio in the video.
 
 ## Minimal example
 

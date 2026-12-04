@@ -88,6 +88,21 @@ describe('F26 public file upload/download, authenticated deletion and MCP routes
 		await pullArtifact({artifact, destination, url});
 		expect(sha256(destination)).toBe(artifact.sha256); expect(fs.existsSync(lock)).toBe(false);
 	});
+	it('lists retained source revisions and deletes an exact revision through authenticated MCP', async () => {
+		const directory = path.join(sb.root, 'revisions'); copyFixture('basic', directory);
+		const first = await uploadProject({directory, name: 'revisions', url});
+		fs.unlinkSync(path.join(directory, 'tsconfig.json'));
+		fs.writeFileSync(path.join(directory, 'remotion.config.ts'), 'export {};');
+		const second = await uploadProject({directory, name: 'revisions', url});
+		expect(second.warnings?.join(' ')).toContain('tsconfig.json');
+		const client = await connect(url);
+		try {
+			const list = async () => (await call(client, 'list_project_revisions', {project: first.project})).data.revisions;
+			expect(await list()).toEqual([first.project, second.project].sort());
+			expect((await call(client, 'delete_project_revision', {project: first.project})).data.status).toBe('deleted');
+			expect(await list()).toEqual([second.project]);
+		} finally { await client.close(); }
+	});
 	it('fails a queued job whose uploaded revision vanished, and releases the project lock', async () => {
 		const directory = path.join(sb.root, 'vanish-source'); copyFixture('basic', directory);
 		const uploaded = await uploadProject({directory, name: 'vanish', url});

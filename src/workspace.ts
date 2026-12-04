@@ -232,13 +232,20 @@ export const prepareWorkspace = async ({
 	const npmLines: string[] = [];
 	const outcome = await runManaged({
 		command: toolchain.npmPath,
-		args: ['ci', '--no-audit', '--no-fund', '--include=dev', '--include=optional'],
+		args: ['ci', '--no-audit', '--no-fund', '--include=dev', '--include=optional', '--loglevel=http'],
 		cwd: ws,
 		env: toolchain.env,
 		timeoutMs: config.timeouts.installMs,
 		label: 'npm ci',
 		signal: ctx.signal,
 		onLine: (line) => {
+			// npm can print only "Exit handler never called" at its default log level.
+			// Keep the fetch failure code without retaining registry URLs or successful requests.
+			if (/^npm http/.test(line)) {
+				const failure = /attempt \d+ failed with ([A-Z][A-Z0-9_]+)/.exec(line);
+				if (!failure) return;
+				line = `npm error fetch failed with ${failure[1]}`;
+			}
 			ctx.log(line);
 			if (line.trim()) npmLines.push(line);
 			if (npmLines.length > 2000) npmLines.splice(0, 1000);
@@ -301,6 +308,10 @@ export const checkPlatformBinaries = async ({ws, toolchain, ctx}: {ws: string; t
 	});
 	if (outcome.aborted) throw new ToolError('JOB_CANCELLED', 'Cancelled');
 	if (outcome.exitCode !== 0 || !lines.some((l) => /ffprobe version/i.test(l))) {
+		const configError = lines.find(line => /tsconfig\.json/i.test(line) && /missing|not found|cannot|could not|ENOENT|does not exist/i.test(line));
+		if (configError) throw new ToolError('PROJECT_CONFIG_INVALID', 'The Remotion CLI could not load the TypeScript configuration', {
+			phase: 'install', diagnostics: [ctx.redact(configError)], log: lines.slice(-30).map(ctx.redact),
+		});
 		throw new ToolError('PLATFORM_BINARY_FAILED', "The project's Remotion platform binaries cannot run on this server", {
 			exitCode: outcome.exitCode,
 			log: lines.slice(-20).map(ctx.redact),

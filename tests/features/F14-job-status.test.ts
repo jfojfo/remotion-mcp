@@ -30,8 +30,8 @@ describe('F14 job status, errors and logs', () => {
 		for (const [n, buf] of pristine) fs.writeFileSync(path.join(dir, 'src', n), buf);
 	};
 
-	const runStill = async (compositionId: string, output: string) => {
-		const sub = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId, output});
+	const runStill = async (compositionId: string, output: string, timeoutInMilliseconds?: number) => {
+		const sub = await call(ctx.client, 'render_still', {project: ctx.project, entry: 'src/index.ts', compositionId, output, timeoutInMilliseconds});
 		expect(sub.isError, sub.text).toBe(false);
 		return (await waitForJob(ctx.client, sub.data.jobId)).job;
 	};
@@ -194,9 +194,10 @@ if (process.argv[2] === 'render') {
 	it('F14: a render that never finishes loading → OPERATION_TIMEOUT', async () => {
 		applyOverlay('timeout-render', dir);
 		try {
-			const job = await runStill('Hang', 'out/f14-hang.png');
+			const job = await runStill('Hang', 'out/f14-hang.png', 7000);
 			expect(job.status).toBe('failed');
 			expect(job.error.code).toBe('OPERATION_TIMEOUT');
+			expect(job.error.details.timeoutScope).toBe('renderer');
 			expect(job.artifact).toBeNull();
 		} finally {
 			restore();

@@ -90,7 +90,7 @@ describe('F16 MP4 rendering with the project-local CLI', () => {
 		for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(12000 * Math.sin(2 * Math.PI * (i < 48000 ? 440 : 880) * i / 48000)), 44 + i * 2);
 		fs.writeFileSync(toneFile, wav);
 		try {
-			const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', frameRange: [35, 44], scale: 0.5, crf: 30, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'png', gl: 'swangle', output: 'out/partial.mp4'});
+			const sub = await call(ctx.client, 'submit_render', {project: ctx.project, entry: 'src/index.ts', compositionId: 'Basic', frameRange: [35, 44], scale: 0.5, crf: 30, maxRate: '2M', bufferSize: '4M', pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'png', gl: 'swangle', output: 'out/partial.mp4'});
 			const {job} = await waitForJob(ctx.client, sub.data.jobId);
 			expect(job.status, JSON.stringify(job.error)).toBe('succeeded');
 			expect(job.artifact.media).toMatchObject({frames: 10, width: 320, height: 180, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709', fps: 30, audioCodec: 'aac'});

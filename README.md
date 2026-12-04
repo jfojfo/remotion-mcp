@@ -225,7 +225,7 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | `cancel_render_job` | 同步 | 取消排队任务，或停止运行中任务及其全部进程 |
 | `cleanup_project` | 同步 | 只删除该工程的 `.remotion-mcp/cache/projects/<id>/` |
 
-**工具发现**：当前版本 0.4.0，共 10 个工具。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
+**工具发现**：当前版本 0.4.0，共 12 个工具（含列出上传修订的 list_project_revisions 与删除单个修订的 delete_project_revision）。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
 
 **自带使用说明**：调用方只连上 MCP 就能拿到完整用法，不依赖客户端另装 skill。server instructions 开头、`get_server_info.guide` 和 `prepare_project` 描述都指向 `get_guide`：
 
@@ -322,6 +322,7 @@ curl --fail --location \
 | `codec` | `h264`（默认，`.mp4`）、`prores`（`.mov`）或 `wav`（只导出混音，默认 `out/audio.wav`） |
 | `concurrency` | 单次渲染的并行帧数，上限取可用 CPU 数与服务端已配置的 `renderConcurrency` 中较小者 |
 | `timeoutInMilliseconds` | 单次 Remotion 等待超时，例如 `60000`。省略时沿用工程设置或 Remotion 默认值，整次渲染仍受 `timeouts.renderMs` 限制 |
+| `maxRate` / `bufferSize` | H.264 限制峰值码率时成对指定，例如 `20M`、`40M`，可配合 CRF |
 | `crf` / `videoBitrate` | H.264 质量或目标码率，二者不能同时指定；CRF 0–51，码率示例 `8M`。CRF 与硬件编码请求不兼容 |
 | `pixelFormat` | 工具 schema 列出的像素格式；ProRes HQ 默认 `yuv422p10le`，4444 profile 默认 `yuva444p10le`。最终文件不符合显式请求时校验失败 |
 | `colorSpace` / `imageFormat` | `default`、`bt601`、`bt709`、`bt2020-ncl`；中间帧 `jpeg` 或 `png`。有限范围 H.264 建议一起指定 `pixelFormat:yuv420p,colorSpace:bt709,imageFormat:png` |
@@ -335,7 +336,7 @@ curl --fail --location \
 
 单帧和拼图可以排到队尾连续等待不足 5 分钟的渲染任务前面。正在执行的任务和排在前面的准备任务会先完成。
 
-单帧同样支持 `scale`、`gl`、`overwrite`。拼图要求帧号互不重复，保持请求顺序，默认 3 列、scale 0.25；限制每格宽高 ≤4096、整图 ≤1600 万像素，整个批次受 `timeouts.stillMs` 限制。任一帧失败不发布拼图。详细结果 `result.cells` 给出原帧号、秒数与图上坐标。拼图 helper 使用工程本地 Renderer，复用浏览器；普通单帧/视频仍使用 CLI，不依赖全局 Remotion，也不隐式升级工程版本。
+单帧和拼图均支持 `timeoutInMilliseconds`，用于 Remotion 内部等待。拼图要求帧号互不重复，保持请求顺序，默认 3 列、scale 0.25；限制每格宽高 ≤4096、整图 ≤1600 万像素，整个批次受 `timeouts.stillMs` 限制。拼图中某帧渲染出错会重试一次；仍失败时在该格标 ERR，其他帧继续。至少一帧成功且拼图通过校验时发布，result.partial 标明是否缺帧，详情列出 result.failedFrames。failFast:true 遇错立即停止。详细结果 `result.cells` 给出原帧号、秒数与图上坐标。拼图复用浏览器。在 Remotion 4.x（自 4.0.541 起）可设 `reusePage:true` 在一个页面内渲染多帧，适用于静帧与视频模式下画面一致的工程。普通单帧/视频仍使用 CLI，不依赖全局 Remotion，也不隐式升级工程版本。
 
 ### 7.3 状态、日志与 GPU
 

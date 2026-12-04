@@ -48,7 +48,7 @@ import {
 	verifyRemotionPackages,
 } from './workspace.js';
 import {SERVER_NAME, SERVER_VERSION} from './version.js';
-import {ArtifactStore} from './artifacts.js';
+import {ArtifactStore, encodeArtifactPath} from './artifacts.js';
 import {ProjectUploads} from './projects.js';
 import {fileTransferInfo} from './file-transfer-info.js';
 
@@ -594,6 +594,13 @@ export class Service {
 		};
 	}
 
+	pendingArtifactStatus(downloadPath: string) {
+		const job = this.store.get(downloadPath.split('/')[3]);
+		if (!job || isTerminal(job.status) || job.params.delivery !== 'download' || !job.params.output) return null;
+		const expected = encodeArtifactPath(`${job.projectId}/${job.jobId}/${job.params.output}`);
+		return expected === downloadPath ? job.status : null;
+	}
+
 	async submit(type: JobType, args: {
 		project: unknown;
 		entry: unknown;
@@ -677,7 +684,7 @@ export class Service {
 		}
 		this.queue.splice(position, 0, job.jobId);
 		setImmediate(() => this.pump());
-		return {jobId: job.jobId, status: job.status, type, project: ref.project, createdAt: job.createdAt};
+		return {jobId: job.jobId, status: job.status, queuePosition: position + 1, type, project: ref.project, createdAt: job.createdAt};
 	}
 
 	private pump() {
@@ -923,8 +930,15 @@ export class Service {
 			const framesDir = path.join(tmp, 'frames');
 			const meta = await renderContact({...common, options: params as ContactOptions, inputProps: params.inputProps ?? {}, outDir: framesDir});
 			ctx.progress('verify', {step: 'assemble', ratio: 0});
-			const cells = await assembleContact({dir: framesDir, output: outFile, frames: params.frames!, columns: params.columns ?? 3, fps: meta.fps});
-			this.store.update(job.jobId, {result: {cells}});
+			const failedFrames = meta.failedFrames.map(({frame, error}) => ({frame, error: ctx.redact(error)}));
+			const cells = await assembleContact({
+				dir: framesDir, output: outFile, frames: params.frames!, columns: params.columns ?? 3,
+				fps: meta.fps, failedFrames: new Set(failedFrames.map(f => f.frame)),
+			});
+			const warnings = failedFrames.length
+				? [...job.warnings, `${failedFrames.length} contact sheet frame(s) failed; see result.failedFrames in details`]
+				: job.warnings;
+			this.store.update(job.jobId, {result: {cells, partial: failedFrames.length > 0, failedFrames}, warnings});
 		} else {
 			await renderVideo({...common, onRetry: warning => this.store.update(job.jobId, {warnings: [...job.warnings, warning]})});
 		}
@@ -992,7 +1006,7 @@ export class Service {
 		const log = this.jobLog(jobId).read(summary ? Number.MAX_SAFE_INTEGER : logCursor ?? 0, summary ? 1 : maxLogBytes ?? 8192);
 		const queuePosition = job.status === 'queued' ? this.queue.indexOf(jobId) + 1 || null : null;
 		const {inputProps: _inputProps, ...params} = job.params;
-		const result = summary && job.result ? Object.fromEntries(Object.entries(job.result).filter(([k]) => ['environmentKey', 'projectVersion', 'dependenciesReused', 'runtime', 'browser', 'gpu'].includes(k))) : job.result;
+		const result = summary && job.result ? Object.fromEntries(Object.entries(job.result).filter(([k]) => ['environmentKey', 'projectVersion', 'dependenciesReused', 'partial', 'runtime', 'browser', 'gpu'].includes(k))) : job.result;
 		if (summary && result?.gpu && typeof result.gpu === 'object') {
 			result.gpu = Object.fromEntries(Object.entries(result.gpu).filter(([k]) => ['source', 'renderer', 'acceleration', 'glRequested', 'reason'].includes(k)));
 		}
@@ -1000,6 +1014,7 @@ export class Service {
 		const errorLines = Array.isArray(diagnostics) && diagnostics.length ? diagnostics : job.error?.details.log;
 		const error = summary && job.error ? {code: job.error.code, message: boundedText(job.error.message, 512), details: {
 			phase: job.error.details.phase,
+			timeoutScope: job.error.details.timeoutScope,
 			...(typeof job.error.details.hint === 'string' ? {hint: boundedText(job.error.details.hint, 512)} : {}),
 			diagnostics: boundedText((Array.isArray(errorLines) ? errorLines : []).filter(v => typeof v === 'string' && !/^\s*at\s/.test(v)).slice(-5).join('\n'), 2048).split('\n').filter(Boolean),
 		}} : job.error;
@@ -1011,7 +1026,8 @@ export class Service {
 			phase: job.phase,
 			progress: job.progress,
 			queuePosition,
-			params,
+			params: summary || !_inputProps ? params : {...params, inputProps: _inputProps},
+			...(_inputProps ? {inputPropsSha256: crypto.createHash('sha256').update(JSON.stringify(_inputProps)).digest('hex')} : {}),
 			createdAt: job.createdAt,
 			startedAt: job.startedAt,
 			finishedAt: job.finishedAt,
