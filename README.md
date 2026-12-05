@@ -1,6 +1,6 @@
 # remotion-mcp
 
-远程 Remotion MCP 服务：调用方（Agent）通过 HTTP 上传 Remotion 工程，服务端准备环境、预览和渲染，调用方再通过 HTTP 下载校验过的成品。服务端可运行在 macOS 或 Linux 上，调用方不限系统。**当前版本 0.4.0，正常流程不需要共享目录或双方 Home 路径一致。**
+远程 Remotion MCP 服务：调用方（Agent）通过 HTTP 上传 Remotion 工程，服务端准备环境、预览和渲染，调用方再通过 HTTP 下载校验过的成品。服务端可运行在 macOS 或 Linux 上，调用方不限系统。**当前版本 0.5.0，正常流程不需要共享目录或双方 Home 路径一致。**
 
 ```text
 客户端本地工程 ──HTTP tar.gz 上传──▶ 服务端私有工程版本
@@ -225,7 +225,7 @@ claude mcp add-json --scope user remotion "{\"type\":\"http\",\"url\":\"http://1
 | `cancel_render_job` | 同步 | 取消排队任务，或停止运行中任务及其全部进程 |
 | `cleanup_project` | 同步 | 只删除该工程的 `.remotion-mcp/cache/projects/<id>/` |
 
-**工具发现**：当前版本 0.4.0，共 12 个工具（含列出上传修订的 list_project_revisions 与删除单个修订的 delete_project_revision）。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
+**工具发现**：当前版本 0.5.0，共 12 个工具（含列出上传修订的 list_project_revisions 与删除单个修订的 delete_project_revision）。`tools/list` 的每个渲染/查询选项均有字段说明；若仍看到旧描述或缺少 frameRange/view，请核对连接的服务版本与地址，并重连 MCP 客户端以刷新其缓存的工具列表。
 
 **自带使用说明**：调用方只连上 MCP 就能拿到完整用法，不依赖客户端另装 skill。server instructions 开头、`get_server_info.guide` 和 `prepare_project` 描述都指向 `get_guide`：
 
@@ -423,4 +423,4 @@ node scripts/seed-test-browser.mjs --zip /path/to/chrome-headless-shell-mac-arm6
 
 ### 工具参数未刷新
 
-原始 `tools/list` 包含 `submit_render` 的 `frameRange`、`delivery`、编码参数，以及 `get_render_job` 的 `view`、`waitMs`、`sinceRevision` 等字段，概要说明也逐项列出参数。先通过 `get_server_info` 确认版本为 0.4.0，再重新连接并刷新工具列表；若仍缺字段，在新会话中核对实际连接地址和实例。定位时同时比较初始化版本与原始 `tools/list`，不要仅凭重连状态判断。
+原始 `tools/list` 包含 `submit_render` 的 `frameRange`、`delivery`、编码参数，以及 `get_render_job` 的 `view`、`waitMs`、`sinceRevision` 等字段，概要说明也逐项列出参数。先通过 `get_server_info` 确认版本为 0.5.0，再重新连接并刷新工具列表；若仍缺字段，在新会话中核对实际连接地址和实例。定位时同时比较初始化版本与原始 `tools/list`，不要仅凭重连状态判断。
