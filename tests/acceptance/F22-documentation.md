@@ -1,7 +1,7 @@
 # F22 — 启动与使用说明：文档操作验收
 
 验收环境：**干净的服务端主机**（macOS 或 Linux；没有 `.remotion-mcp/`，没有全局 Remotion）+ 另一台客户端主机的 Agent + HTTP 工程上传和产物下载。
-执行人只按 [`README.md`](../../README.md) 操作；任何需要文档之外知识的步骤都记为失败并修订文档。
+执行人只按 [`README.md`](../../README.md) 及其链接的 [`docs/guide.md`](../../docs/guide.md) 操作；任何需要文档之外知识的步骤都记为失败并修订文档。
 完成后把结果写入 `docs/verification/<run-id>/`（`feature-results.json` 中 `featureId: "F22"`），状态只用 `not_run/passed/failed/blocked`。
 
 ## A. 文档内容检查
@@ -21,11 +21,11 @@
 | A11 | 明确服务重启不自动续跑任务 | |
 | A12 | 文档中的路径不含作者 Home（只用 `~/...`、`/Users/YOUR_USER`、`<mac-host>` 等占位） | |
 
-A12 可用 `rg -n "/Users/[a-z]" README.md docs/*.json docs/launchd` 辅助检查（应无作者 Home 路径）。
+A12 可用 `rg -n "/Users/[a-z]" README.md README.en.md docs/guide.md docs/*.json docs/launchd` 辅助检查（应无作者 Home 路径）。
 
 ## B. 按文档部署并完成一次制作
 
-| # | 操作（按 README 章节） | 预期 | 结果 |
+| # | 操作（按 docs/guide.md 章节；README 的“上手”是同一流程的简版） | 预期 | 结果 |
 | --- | --- | --- | --- |
 | B1 | §2 安装：`npm ci && npm run package -- --out=~/work/tools/remotion-mcp`，`~/work/tools/remotion-mcp/remotion-mcp --version` | 输出版本号；安装目录包含 app/、两个启动器和 config.example.json，启动后创建私有 artifacts/ 与 .remotion-mcp/ | |
 | B2 | §4 在安装目录创建 `token`、`config.json`（监听 `127.0.0.1:9005`） | 文件权限 600 | |

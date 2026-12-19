@@ -106,5 +106,5 @@ fs.writeFileSync(path.join(out, 'config.example.json'), JSON.stringify(example, 
 const {version} = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
 const missing = ['config.json', 'token'].filter((f) => !fs.existsSync(path.join(out, f)));
 console.log(`\nremotion-mcp ${version} installed in ${out}`);
-if (missing.length > 0) console.log(`Still needed before the first start: ${missing.join(', ')} (see README §4).`);
+if (missing.length > 0) console.log(`Still needed before the first start: ${missing.join(', ')} (see docs/guide.md §4).`);
 console.log(`Start: ${launcherPath}   (restart the service if it is already running)`);

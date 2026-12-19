@@ -111,7 +111,7 @@
 
 ## 已知限制与未验证项
 
-- **已验证的平台**：服务端在 macOS 26（Apple Silicon）上实际部署并通过跨主机流程；在 Linux（arm64）上通过单机 feature 测试。Intel Mac、Linux x64 和 Windows 未验证，Windows 不支持。
+- **已验证的平台**：服务端在 macOS 26（Apple Silicon）上实际部署并通过跨主机流程；在 Linux（arm64）上通过单机 feature 测试。Intel Mac、Linux x64 和 Windows 未验证。Windows 未适配：取消任务和重启恢复依赖 Unix 进程组与 `ps`，启动器是 sh 脚本；WSL2 按 Linux 方式运行理论上可行，未验证。
 - **共享目录兼容模式**：在跨主机共享文件系统（virtiofs）上，服务端替换文件后客户端曾持续读到旧内容或 ENOENT，属于跨端可见性问题，具体根因未确定。正常流程使用 HTTP 上传和下载，不受影响。
 - **干净主机首装未执行**：升级已有安装、已有依赖或浏览器缓存的成功记录不能代替 [F22 清单](../tests/acceptance/F22-documentation.md)。
 - 未验证登录或重启后的自动启动、所有 Remotion/Chrome 版本、首次联网下载浏览器及所有硬件编码选项；视频硬件编码器可能报告为 unknown。
