@@ -11,6 +11,8 @@ import type {MediaMetadata} from './verify.js';
 type ArtifactRecord = {projectId: string; fileRel: string; artifact: Artifact; expired?: boolean};
 const ID = /^job_[a-z0-9]+_[a-f0-9]+$/;
 const PROJECT = /^[A-Za-z0-9_-]+-[a-f0-9]{12}$/;
+/** Artifacts committed with `retentionHours: 0` carry no expiresAt and never expire. */
+const isExpired = (artifact: Artifact) => artifact.expiresAt !== undefined && !(Date.parse(artifact.expiresAt) > Date.now());
 export const encodeArtifactPath = (rel: string) => '/artifacts/' + rel.split('/').map(encodeURIComponent).join('/');
 
 /** Immutable, server-private deliverables. Project cache cleanup never touches this store. */
@@ -43,11 +45,17 @@ export class ArtifactStore {
 	}
 	private async pruneLocked() {
 		for (const [id, rec] of this.records) {
-			if (rec.expired || Date.parse(rec.artifact.expiresAt!) > Date.now() || this.active.has(id)) continue;
-			const file = await this.safeFile(rec.fileRel).catch(() => null);
-			if (file) await fsp.unlink(file).catch(err => { if (err.code !== 'ENOENT') throw err; });
-			rec.expired = true;
-			writeJsonAtomic(this.manifest(id), rec);
+			if (rec.expired || !isExpired(rec.artifact) || this.active.has(id)) continue;
+			try {
+				const file = await this.safeFile(rec.fileRel).catch(() => null);
+				if (file) await fsp.unlink(file).catch(err => { if (err.code !== 'ENOENT') throw err; });
+				rec.expired = true;
+				writeJsonAtomic(this.manifest(id), rec);
+			} catch (err) {
+				// One undeletable file must not block other expiries or new deliveries; retried next pass.
+				rec.expired = false;
+				process.stderr.write(`remotion-mcp: could not expire artifact ${id}: ${(err as Error).message}\n`);
+			}
 		}
 	}
 	prune() { return this.serial(() => this.pruneLocked()); }
@@ -64,7 +72,7 @@ export class ArtifactStore {
 			const dir = await prepareOutputDir(root, fileRel);
 			const target = await this.safeFile(fileRel);
 			const partial = target + '.partial';
-			const artifact: Artifact = {kind: 'download', artifactId: jobId, output, path: encodeArtifactPath(fileRel), downloadPath: encodeArtifactPath(fileRel), filename: path.posix.basename(output), mimeType: {png: 'image/png', mov: 'video/quicktime', mp4: 'video/mp4', wav: 'audio/wav'}[media.format], ...digest, media, publishedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + this.config.artifacts.retentionHours * 3600_000).toISOString()};
+			const artifact: Artifact = {kind: 'download', artifactId: jobId, output, path: encodeArtifactPath(fileRel), downloadPath: encodeArtifactPath(fileRel), filename: path.posix.basename(output), mimeType: {png: 'image/png', mov: 'video/quicktime', mp4: 'video/mp4', wav: 'audio/wav'}[media.format], ...digest, media, publishedAt: new Date().toISOString(), ...(this.config.artifacts.retentionHours > 0 ? {expiresAt: new Date(Date.now() + this.config.artifacts.retentionHours * 3600_000).toISOString()} : {})};
 			args.record({kind: 'download', output, partial: fileRel + '.partial', ...digest, media, startedAt: new Date().toISOString(), artifact});
 			let committed = false;
 			try {
@@ -110,7 +118,7 @@ export class ArtifactStore {
 	async open(downloadPath: string): Promise<{handle: FileHandle; artifact: Artifact; release: () => void}> {
 		const rec = [...this.records.values()].find(r => r.artifact.downloadPath === downloadPath);
 		if (!rec) throw new ToolError('ARTIFACT_NOT_FOUND', 'Unknown artifact');
-		if (rec.expired || Date.parse(rec.artifact.expiresAt!) <= Date.now()) throw new ToolError('ARTIFACT_EXPIRED', 'Artifact retention period has ended');
+		if (rec.expired || isExpired(rec.artifact)) throw new ToolError('ARTIFACT_EXPIRED', 'Artifact retention period has ended');
 		if ([...this.active.values()].reduce((a, b) => a + b, 0) >= this.config.artifacts.maxConcurrentDownloads) throw new ToolError('DOWNLOAD_BUSY', 'Too many concurrent downloads; retry later');
 		const id = rec.artifact.artifactId!;
 		this.active.set(id, (this.active.get(id) ?? 0) + 1);

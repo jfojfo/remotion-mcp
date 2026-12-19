@@ -42,8 +42,12 @@ export type ServerConfig = {
 	logs: {maxBytesPerJob: number; maxJobLogs: number};
 	snapshot: {maxFiles: number; maxBytes: number};
 	defaultDelivery: 'download' | 'shared';
+	/** `retentionHours: 0` keeps new artifacts until deleted manually. */
 	artifacts: {retentionHours: number; maxBytes: number; maxConcurrentDownloads: number};
-	uploads: {maxStoredBytes: number};
+	/** Uploaded revisions unused for `retentionHours` are deleted; 0 disables expiry. */
+	uploads: {maxStoredBytes: number; retentionHours: number};
+	/** Project caches (workspaces, dependencies) unused for `retentionHours` are deleted; over `maxBytes` the least recently used go first. 0 disables either rule. */
+	cache: {retentionHours: number; maxBytes: number};
 };
 
 /** Paths fixed once at startup; they never follow a child process' cwd. */
@@ -107,7 +111,8 @@ const DEFAULTS: ServerConfig = {
 	snapshot: {maxFiles: 20_000, maxBytes: 2 * 1024 * 1024 * 1024},
 	defaultDelivery: 'download',
 	artifacts: {retentionHours: 168, maxBytes: 20 * 1024 ** 3, maxConcurrentDownloads: 4},
-	uploads: {maxStoredBytes: 20 * 1024 ** 3},
+	uploads: {maxStoredBytes: 20 * 1024 ** 3, retentionHours: 168},
+	cache: {retentionHours: 72, maxBytes: 20 * 1024 ** 3},
 };
 
 export const storagePathsFor = (baseDir: string, {configFile}: {configFile?: string} = {}): StoragePaths => {
@@ -306,20 +311,28 @@ export const loadConfig = ({
 
 	const defaultDelivery = pick('defaultDelivery');
 	if (defaultDelivery !== 'download' && defaultDelivery !== 'shared') errors.push({field: 'defaultDelivery', message: 'must be download or shared'});
-	const artifacts = {...DEFAULTS.artifacts};
-	if (fileConfig.artifacts !== undefined) {
-		if (!isPlainObject(fileConfig.artifacts)) errors.push({field: 'artifacts', message: 'must be an object'});
-		else for (const [key, value] of Object.entries(fileConfig.artifacts)) {
-			if (!(key in artifacts) || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) errors.push({field: `artifacts.${key}`, message: 'must be a known positive safe integer'});
-			else artifacts[key as keyof typeof artifacts] = value;
+	/** Numeric sections; keys listed in `zeroAllowed` accept 0 (= rule disabled). */
+	const numericSection = <T extends Record<string, number>>(name: string, defaults: T, zeroAllowed: (keyof T)[]): T => {
+		const out = {...defaults};
+		const raw = fileConfig[name];
+		if (raw === undefined) return out;
+		if (!isPlainObject(raw)) {
+			errors.push({field: name, message: 'must be an object'});
+			return out;
 		}
-	}
-
-	if (artifacts.retentionHours > 87600) errors.push({field: 'artifacts.retentionHours', message: 'must not exceed 87600 hours'});
-	const uploads = {...DEFAULTS.uploads};
-	if (fileConfig.uploads !== undefined) {
-		if (!isPlainObject(fileConfig.uploads) || Object.keys(fileConfig.uploads).some(k => k !== 'maxStoredBytes') || !Number.isSafeInteger(fileConfig.uploads.maxStoredBytes) || Number(fileConfig.uploads.maxStoredBytes) < 1) errors.push({field: 'uploads', message: 'must contain a positive safe integer maxStoredBytes'});
-		else uploads.maxStoredBytes = Number(fileConfig.uploads.maxStoredBytes);
+		for (const [key, value] of Object.entries(raw)) {
+			const min = zeroAllowed.includes(key) ? 0 : 1;
+			if (!Object.hasOwn(out, key)) errors.push({field: `${name}.${key}`, message: 'unknown field'});
+			else if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) errors.push({field: `${name}.${key}`, message: min ? 'must be a positive safe integer' : 'must be a non-negative safe integer (0 disables)'});
+			else (out as Record<string, number>)[key] = value;
+		}
+		return out;
+	};
+	const artifacts = numericSection('artifacts', DEFAULTS.artifacts, ['retentionHours']);
+	const uploads = numericSection('uploads', DEFAULTS.uploads, ['retentionHours']);
+	const cache = numericSection('cache', DEFAULTS.cache, ['retentionHours', 'maxBytes']);
+	for (const [name, value] of [['artifacts', artifacts.retentionHours], ['uploads', uploads.retentionHours], ['cache', cache.retentionHours]] as const) {
+		if (value > 87600) errors.push({field: `${name}.retentionHours`, message: 'must not exceed 87600 hours'});
 	}
 
 	// The runtime directory must stay private to the server: never inside a shared project root.
@@ -382,6 +395,7 @@ export const loadConfig = ({
 		defaultDelivery: defaultDelivery as 'download' | 'shared',
 		artifacts,
 		uploads,
+		cache,
 		homeDir,
 		storage,
 		token,
@@ -424,6 +438,15 @@ export const ensureStorageLayout = (storage: StoragePaths) => {
 	]) {
 		fs.mkdirSync(dir, {recursive: true, mode: 0o700});
 		if ([storage.artifactsDir, storage.uploadsDir, storage.uploadedProjectsDir, storage.artifactStateDir].includes(dir) && fs.lstatSync(dir).isSymbolicLink()) throw new ConfigError([{field: 'storage', message: 'Transfer storage directories must not be symlinks'}]);
+	}
+	// Cache cleanup deletes whole trees below the cache: it must not resolve into (or contain)
+	// sources, state or artifacts, e.g. through a symlinked cache/ or cache/projects/.
+	const real = (p: string) => fs.realpathSync(p);
+	const overlaps = (a: string, b: string) => isWithin(a, b) || isWithin(b, a);
+	const cacheReal = real(storage.projectsCacheDir);
+	const protectedDirs = [storage.dataDir, storage.stateDir, storage.jobsDir, storage.projectsStateDir, storage.logsDir, storage.artifactStateDir, storage.uploadsDir, storage.uploadedProjectsDir, storage.artifactsDir, storage.browsersDir];
+	if (protectedDirs.some(dir => overlaps(cacheReal, real(dir)))) {
+		throw new ConfigError([{field: 'storage', message: 'The project cache directory must not overlap the data or artifact directories (check for symlinks)'}]);
 	}
 	const ignore = path.join(storage.runtimeDir, '.gitignore');
 	if (!fs.existsSync(ignore)) {

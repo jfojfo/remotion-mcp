@@ -107,7 +107,8 @@ Invalid requests, all frames failing or the batch exceeding its server deadline 
 
 From a succeeded job's `artifact`: `GET <base><artifact.downloadPath>` with no Authorization header
 (Range resume supported). Check the local byte count equals `artifact.bytes` and the SHA-256 equals
-`artifact.sha256` before using the file. An exact pending output path returns HTTP 409 with `ARTIFACT_NOT_READY`. Unknown paths return 404. Artifacts expire at `artifact.expiresAt`.
+`artifact.sha256` before using the file. An exact pending output path returns HTTP 409 with `ARTIFACT_NOT_READY`. Unknown paths return 404. Artifacts expire at `artifact.expiresAt` (HTTP 410 afterwards); without
+`expiresAt` they are kept until the operator removes them. Download soon after the job succeeds.
 
 ```bash
 curl -q --fail -o final.mp4 "<base><artifact.downloadPath>"
@@ -124,6 +125,14 @@ sha256sum final.mp4        # macOS: shasum -a 256 final.mp4; compare with artifa
   `DELETE <base>/projects/<project-id>/<revision>` (the handle without `upload:`) with the Bearer
   token. Neither step deletes downloadable artifacts.
 - `cancel_render_job` stops a queued or running job.
+- The server also cleans up by itself. Limits are in `get_server_info` (`storage.uploadedProjects`,
+  `storage.cache`, `storage.artifacts`; `retentionHours: 0` means that rule is off):
+  - an uploaded revision unused for `uploads.retentionHours` is deleted (using it means re-uploading
+    the same content, prepare, list_compositions or a render); its handle then fails with
+    `PROJECT_EXPIRED`;
+  - a project cache unused for `cache.retentionHours`, or the least recently used ones when caches
+    exceed `cache.maxBytes`, is deleted; the next render reports `PROJECT_NOT_READY`;
+  - busy projects are never cleaned; only prepare, renders and list_compositions reject an expired handle. Keep your local project: it is the source of truth.
 
 ## When something fails
 
@@ -156,6 +165,8 @@ Job errors:
 | `PROJECT_DEPENDENCY_MISSING` / `REMOTION_VERSION_MISMATCH` | Required package missing, or `@remotion/*` versions differ | Contract rules 2–3 |
 | `PROJECT_NOT_READY` | Dependencies changed since the last prepare, or the cache was cleaned | `prepare_project` again |
 | `PROJECT_BUSY` | Another job holds this project | Wait for it or cancel it |
+| `PROJECT_EXPIRED` | The uploaded revision was unused longer than `uploads.retentionHours` and was deleted | Upload again (step 2), then prepare |
+| `PROJECT_NOT_FOUND` | The revision was deleted with `delete_project_revision`, or the handle is unknown | Upload again (step 2) |
 | `ENTRY_NOT_FOUND` | `entry` is not in the upload | Use the project-relative path, e.g. `src/index.ts` |
 | `PROJECT_CONFIG_INVALID` | Remotion CLI could not load the project TypeScript configuration | Include the file named in diagnostics and upload again |
 | `BUNDLE_FAILED` | Syntax error, missing import or undeclared package | Read `diagnostics`; fix and re-upload |

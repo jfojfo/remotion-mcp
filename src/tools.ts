@@ -313,7 +313,7 @@ export const buildMcpServer = (service: Service, signal?: AbortSignal): McpServe
 		'cleanup_project',
 		{
 			title: 'Delete a project\'s server cache',
-			description: 'Deletes only .remotion-mcp/cache/projects/<project-id>/ (workspace copies, node_modules, temp files). Keeps job records, uploaded source revisions, downloadable artifacts, the shared browser and everything in legacy shared projects, including out/. Refused with PROJECT_BUSY while the project has operations.',
+			description: 'Deletes only .remotion-mcp/cache/projects/<project-id>/ (workspace copies, node_modules, temp files). Keeps job records, uploaded source revisions, downloadable artifacts, the shared browser and everything in legacy shared projects, including out/. Refused with PROJECT_BUSY while the project has operations. The server also removes caches automatically after the idle period and size limit in get_server_info storage.cache; the next prepare_project reinstalls.',
 			inputSchema: z.strictObject({project}),
 			outputSchema: {
 				project: z.string(),

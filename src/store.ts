@@ -145,7 +145,9 @@ export type ProjectRecord = {
 	registeredAt: string;
 	updatedAt: string;
 	lastPrepared: {environmentKey: string; projectVersion: string; jobId: string; at: string} | null;
-	lastCleanup: {status: string; at: string; failures: {path: string; error: string}[]} | null;
+	lastCleanup: {status: string; at: string; failures: {path: string; error: string}[]; reason?: 'manual' | 'expired' | 'capacity' | 'upload_removed'} | null;
+	/** Last prepare/render/query/job end for this project; drives automatic cache expiry. */
+	lastUsedAt?: string;
 };
 
 /** Projects the service has accepted work for; cleanup refuses unknown projects. */

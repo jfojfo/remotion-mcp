@@ -29,6 +29,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 			maxArchiveEntries: config.snapshot.maxFiles * 2,
 			maxDecompressedTarBytes: config.snapshot.maxBytes + config.snapshot.maxFiles * 4096,
 			maxStoredBytes: config.uploads.maxStoredBytes,
+			retentionHours: config.uploads.retentionHours,
 			maxConcurrentUploads: 1,
 		},
 		response: {
@@ -37,7 +38,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 			fields: {project: 'Opaque upload:<project-id>/<revision> handle; pass unchanged as project to MCP tools.', projectId: 'Stable identity for this project name.', projectVersion: 'SHA-256 source revision digest.', name: 'Submitted project name.', files: 'Number of source files.', totalBytes: 'Total uncompressed source file bytes.'},
 		},
 		nextStep: 'Call prepare_project with response.project and a project-relative entry (e.g. src/index.ts); poll get_render_job until succeeded before listing compositions or rendering. Uploaded projects require delivery:download.',
-		revisions: 'Same name and content return the same immutable revision. Changed content returns a new revision; prepared dependencies can be reused when unchanged. Uploaded sources have no automatic expiry; list them with list_project_revisions and delete an exact handle with delete_project_revision.',
+		revisions: `Same name and content return the same immutable revision. Changed content returns a new revision; prepared dependencies can be reused when unchanged. ${config.uploads.retentionHours > 0 ? `A revision unused for ${config.uploads.retentionHours} hours (no re-upload of the same content, prepare, list_compositions or render) is deleted automatically; afterwards prepare_project, render submissions and list_compositions given its handle fail with error code PROJECT_EXPIRED and the project must be uploaded again.` : 'Uploaded sources have no automatic expiry.'} List revisions with list_project_revisions and delete an exact handle with delete_project_revision.`,
 	},
 	download: {
 		methods: ['GET', 'HEAD'],
@@ -48,7 +49,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 		resume: {headers: {Range: 'bytes=<start>-<end>, bytes=<start>- or bytes=-<suffix-length>; one range only.', 'If-Range': 'Optional ETag from the full file. Exact match gives 206; mismatch or unsupported validator gives full file 200.'}, status: 206, contentRange: 'bytes <start>-<end>/<total>; invalid/unsatisfiable range gives 416. HEAD always returns full-file headers.'},
 		verification: 'After downloading, check local byte count equals artifact.bytes and SHA-256 equals artifact.sha256 before accepting or replacing a local file.',
 		limits: {...config.artifacts},
-		lifecycle: 'Check artifact.expiresAt (UTC). Each render publishes an immutable artifact even when output names match; local overwrite is a client decision. Downloading or cleanup_project does not delete artifacts. Expired artifacts are removed automatically; unknown/removed paths may return 404.',
+		lifecycle: 'Check artifact.expiresAt (UTC); an artifact without expiresAt does not expire automatically (retentionHours 0 when it was stored). Each render publishes an immutable artifact even when output names match; local overwrite is a client decision. Downloading, cleanup_project or source deletion does not delete artifacts. Expired artifacts are removed automatically; unknown/removed paths may return 404.',
 	},
 	deleteProject: {
 		method: 'DELETE',
@@ -57,7 +58,7 @@ export const fileTransferInfo = (config: ResolvedConfig) => ({
 		headers: {Authorization: 'Bearer <service credential>'},
 		authentication: {required: true, scheme: 'Bearer'},
 		response: {status: 200, body: {project: '<original upload handle>', status: 'deleted'}},
-		effect: 'Deletes only the uploaded source revision. Does not delete artifacts, historical jobs or prepared dependency caches. Use MCP cleanup_project separately for caches. Queued/running project operations block deletion with 409.',
+		effect: 'Deletes only the uploaded source revision. Does not delete artifacts, historical jobs or prepared dependency caches. Use MCP cleanup_project separately for caches (once no revision of a project is left and at least one of them expired, its cache is removed automatically). Queued/running project operations block deletion with 409.',
 	},
 	errors: {
 		format: 'Non-success HTTP responses are JSON with error (string code), optionally message, and for validation failures details (e.g. the offending archive path or dependencies). Use HTTP status first; validation errors may use different domain codes.',

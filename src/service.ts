@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type {IncomingMessage} from 'node:http';
 import {BrowserManager} from './browser.js';
 import {cleanProjectCache, type CleanupResult} from './cleanup.js';
 import {RUNTIME_DIR_NAME, type ResolvedConfig} from './config.js';
 import type {OpContext, Phase, PhaseProgress} from './context.js';
 import {ToolError, toErrorPayload, type ErrorPayload} from './errors.js';
-import {readJsonFile, removeTreeQuiet, sha256File, writeJsonAtomic} from './fs-utils.js';
+import {readJsonFile, removeTreeQuiet, sha256File, treeSize, writeJsonAtomic} from './fs-utils.js';
 import {JobLog, pruneLogs} from './logs.js';
 import {
 	assertProjectOnDisk,
@@ -62,13 +63,16 @@ type RunState = {
 	reason: 'cancel' | 'shutdown' | null;
 };
 
-type OperationRecord = {opId: string; projectId: string; operation: string; process: ProcessRecord | null};
+/** `project` is the exact handle or path (absent in records written before it was added). */
+type OperationRecord = {opId: string; projectId: string; project?: string; operation: string; process: ProcessRecord | null};
 
 const MAX_INPUT_PROPS_BYTES = 1024 * 1024;
 const CANCEL_WAIT_MS = 10_000;
 const PROGRESS_PERSIST_MS = 1000;
 const PREVIEW_PRIORITY_WINDOW_MS = 5 * 60_000;
 const SERVER_INFO_PROBE_TTL_MS = 5 * 60_000;
+const MAINTENANCE_INTERVAL_MS = 5 * 60_000;
+const PROJECT_ID_RE = /^[A-Za-z0-9_-]+-[0-9a-f]{12}$/;
 
 const now = () => new Date().toISOString();
 const boundedText = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/, '');
@@ -95,7 +99,11 @@ export class Service {
 	private readonly timings = new Map<string, JobTiming>();
 	private recoveryIssues: {jobId: string | null; projectId: string; project: string | null; message: string; pgid: number}[] = [];
 	private recoveryTimer: NodeJS.Timeout | null = null;
-	private artifactTimer: NodeJS.Timeout | null = null;
+	private maintenanceTimer: NodeJS.Timeout | null = null;
+	private maintenanceRunning: Promise<void> | null = null;
+	private cacheCapacityPending = false;
+	/** A prepare finished while a pass was running: run one more pass right after it. */
+	private maintenanceRerun = false;
 	private shuttingDown = false;
 	readonly startedAt = now();
 
@@ -162,9 +170,11 @@ export class Service {
 		this.store.load();
 		this.artifacts.load();
 		await this.recover();
-		await this.artifacts.prune();
-		this.artifactTimer = setInterval(() => void this.artifacts.prune().catch(() => undefined), 5 * 60_000);
-		this.artifactTimer.unref();
+		await this.uploads.removeLeftovers();
+		this.cacheCapacityPending = true;
+		await this.maintain();
+		this.maintenanceTimer = setInterval(() => void this.maintain(), MAINTENANCE_INTERVAL_MS);
+		this.maintenanceTimer.unref();
 		pruneLogs(this.config.storage.logsDir, this.config.logs.maxJobLogs, new Set());
 	}
 
@@ -182,9 +192,12 @@ export class Service {
 	/** Graceful stop: running jobs are stopped and marked `interrupted` (never resumed). */
 	async stop() {
 		this.shuttingDown = true;
-		if (this.artifactTimer) clearInterval(this.artifactTimer);
+		if (this.maintenanceTimer) clearInterval(this.maintenanceTimer);
 		if (this.recoveryTimer) clearInterval(this.recoveryTimer);
 		for (const jobId of this.queue.splice(0)) {
+			// The caller is told to submit again: give it a full idle period after the restart.
+			const queued = this.store.get(jobId);
+			if (queued) this.touchProject(queued);
 			this.finishJob(jobId, 'interrupted', {
 				error: {code: 'INTERRUPTED', message: 'Service stopped before the job started; submit it again', details: {}},
 			});
@@ -195,8 +208,271 @@ export class Service {
 			if (!state.committing) state.abort.abort();
 			waits.push(state.done);
 		}
+		if (this.maintenanceRunning) waits.push(this.maintenanceRunning);
 		await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, 15_000))]);
 		fs.rmSync(this.lockFile, {force: true});
+	}
+
+	// ---------------------------------------------------------------- automatic cleanup
+
+	/**
+	 * Expires artifacts, idle uploaded revisions and idle project caches, then enforces the
+	 * cache size limit when something may have grown it. Busy projects are always skipped;
+	 * each deletion holds the project lock like the manual equivalents. Runs never overlap.
+	 */
+	maintain(): Promise<void> {
+		if (this.maintenanceRunning) return this.maintenanceRunning;
+		const run = (async () => {
+			const step = async (name: string, fn: () => Promise<void>) => {
+				try {
+					await fn();
+				} catch (err) {
+					process.stderr.write(`remotion-mcp: automatic ${name} cleanup failed: ${this.redact((err as Error).message)}\n`);
+				}
+			};
+			await step('artifact', () => this.artifacts.prune());
+			if (this.shuttingDown) return;
+			await step('upload', () => this.expireUploads());
+			if (this.shuttingDown) return;
+			await step('cache', () => this.expireCaches());
+			if (this.shuttingDown || !this.cacheCapacityPending) return;
+			this.cacheCapacityPending = false;
+			await step('cache capacity', async () => {
+				try {
+					// Busy projects may have kept the total above the limit: check again next tick.
+					if (!(await this.enforceCacheCapacity())) this.cacheCapacityPending = true;
+				} catch (err) {
+					this.cacheCapacityPending = true;
+					throw err;
+				}
+			});
+		})().finally(() => {
+			this.maintenanceRunning = null;
+			if (this.maintenanceRerun && !this.shuttingDown) {
+				this.maintenanceRerun = false;
+				void this.maintain();
+			}
+		});
+		this.maintenanceRunning = run;
+		return run;
+	}
+
+	/** Runs a pass now, or once more after the current one (whose size scan may predate the change). */
+	private requestMaintenance() {
+		if (this.maintenanceRunning) this.maintenanceRerun = true;
+		else void this.maintain();
+	}
+
+	/** Marks a project as used now: its cache and (for uploads) the revision restart their idle period. */
+	private touchProject(ref: {project: string | null; projectId: string}) {
+		// Bookkeeping only: a failed write must not fail the request, and the two clocks are independent.
+		const attempt = (what: string, fn: () => void) => {
+			try {
+				fn();
+			} catch (err) {
+				process.stderr.write(`remotion-mcp: could not record use of ${what} ${ref.projectId}: ${this.redact((err as Error).message)}\n`);
+			}
+		};
+		attempt('project', () => this.registry.update(ref.projectId, {lastUsedAt: now()}));
+		const project = ref.project;
+		if (project?.startsWith('upload:')) attempt('uploaded revision', () => this.uploads.touch(project));
+	}
+
+	/** HTTP upload; any upload of a project also restarts the idle period of its dependency cache. */
+	async receiveUpload(req: IncomingMessage, name: string) {
+		const rec = await this.uploads.receive(req, name);
+		this.touchProject({project: null, projectId: rec.projectId});
+		return rec;
+	}
+
+	/** Logs and swallows one item's failure so it cannot stop cleanup of unrelated projects. */
+	private async isolated<T>(what: string, fn: () => Promise<T>): Promise<T | null> {
+		try {
+			return await fn();
+		} catch (err) {
+			process.stderr.write(`remotion-mcp: automatic cleanup of ${what} failed: ${this.redact((err as Error).message)}\n`);
+			return null;
+		}
+	}
+
+	/** Takes the project lock for a short maintenance operation; null when the project is busy. */
+	private tryLock(projectId: string, operation: string): (() => void) | null {
+		if (this.isProjectBusy(projectId)) return null;
+		const opId = `op_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+		this.locks.set(projectId, {kind: 'operation', id: opId, operation});
+		return () => {
+			if (this.locks.get(projectId)?.id === opId) this.locks.delete(projectId);
+			this.pump();
+		};
+	}
+
+	private async expireUploads() {
+		const hours = this.config.uploads.retentionHours;
+		if (hours <= 0) return;
+		const cutoff = Date.now() - hours * 3600_000;
+		await this.uploads.sweepTrash();
+		for (const {handle, projectId} of this.uploads.idleRevisions(cutoff)) {
+			if (this.shuttingDown) return;
+			const release = this.tryLock(projectId, 'expire_upload');
+			if (!release) continue;
+			try {
+				await this.isolated(handle, () => this.uploads.expire(handle, cutoff));
+			} finally {
+				release();
+			}
+		}
+		// The dependency cache of a project whose revisions all expired is unusable. Derived from
+		// the stored records each pass, so a cleanup interrupted by a crash or error is retried.
+		const cached = this.cachedProjects();
+		const expired = this.uploads.expiredProjects(new Set(cached.map(p => p.projectId)));
+		for (const {projectId} of cached) {
+			if (this.shuttingDown) return;
+			if (!expired.has(projectId) || this.uploads.hasLiveRevisions(projectId)) continue;
+			await this.isolated(projectId, () => this.cleanCache(projectId, 'upload_removed', {ifBusy: 'skip'}));
+		}
+	}
+
+	/** Project ids with a cache directory, oldest use first. Records without lastUsedAt start counting now. */
+	private cachedProjects(): {projectId: string; lastUsed: number}[] {
+		let names: string[] = [];
+		try {
+			names = fs.readdirSync(this.config.storage.projectsCacheDir);
+		} catch {
+			return [];
+		}
+		const out: {projectId: string; lastUsed: number}[] = [];
+		for (const projectId of names) {
+			if (!PROJECT_ID_RE.test(projectId)) continue;
+			const rec = this.registry.get(projectId);
+			// Unregistered directories are not ours to judge; manual cleanup refuses them as well.
+			if (!rec) continue;
+			if (!rec.lastUsedAt) {
+				try {
+					this.registry.update(projectId, {lastUsedAt: now()});
+				} catch {
+					// Counted as used now either way; the write is retried next pass.
+				}
+				out.push({projectId, lastUsed: Date.now()});
+			} else {
+				out.push({projectId, lastUsed: Date.parse(rec.lastUsedAt) || 0});
+			}
+		}
+		return out.sort((a, b) => a.lastUsed - b.lastUsed);
+	}
+
+	private async expireCaches() {
+		const hours = this.config.cache.retentionHours;
+		if (hours <= 0) return;
+		const cutoff = Date.now() - hours * 3600_000;
+		for (const {projectId, lastUsed} of this.cachedProjects()) {
+			if (this.shuttingDown || lastUsed >= cutoff) return;
+			await this.isolated(projectId, () => this.cleanCache(projectId, 'expired', {ifBusy: 'skip', unusedSince: cutoff}));
+		}
+	}
+
+	/**
+	 * Soft limit: evicts least recently used idle caches, but never the most recently used one,
+	 * so a project whose cache alone exceeds the limit stays prepared. Returns false when excess
+	 * remains that a later pass could still remove (a candidate was busy or used meanwhile).
+	 */
+	private async enforceCacheCapacity(): Promise<boolean> {
+		const max = this.config.cache.maxBytes;
+		if (max <= 0) return true;
+		const sizes = new Map<string, number>();
+		const measuredAt = new Map<string, number>();
+		let total = 0;
+		const measure = (projectId: string) => treeSize(path.join(this.config.storage.projectsCacheDir, projectId)).catch(() => 0);
+		for (const {projectId, lastUsed} of this.cachedProjects()) {
+			const size = await measure(projectId);
+			sizes.set(projectId, size);
+			measuredAt.set(projectId, lastUsed);
+			total += size;
+		}
+		let skipped = false;
+		const tried = new Set<string>();
+		for (;;) {
+			if (this.shuttingDown) break;
+			// Re-read before every eviction: caches may have been used, cleaned manually or removed
+			// meanwhile. Gone caches leave the total, and every project tied for most recent use
+			// among the survivors is kept.
+			const current = this.cachedProjects().filter(p => sizes.has(p.projectId));
+			const present = new Set(current.map(p => p.projectId));
+			for (const id of [...sizes.keys()]) {
+				if (!present.has(id)) {
+					total -= sizes.get(id)!;
+					sizes.delete(id);
+				}
+			}
+			// A project used since it was measured may have grown or shrunk (e.g. its tmp/ was removed).
+			for (const p of current) {
+				if (p.lastUsed === measuredAt.get(p.projectId)) continue;
+				const size = await measure(p.projectId);
+				total += size - sizes.get(p.projectId)!;
+				sizes.set(p.projectId, size);
+				measuredAt.set(p.projectId, p.lastUsed);
+			}
+			if (total <= max) break;
+			// Empty shells (e.g. an empty tmp/ left by a failed query) hold nothing worth protecting.
+			const newest = current.filter(p => sizes.get(p.projectId)! > 0).at(-1)?.lastUsed;
+			const next = current.find(p => p.lastUsed < newest! && !tried.has(p.projectId));
+			if (!next) break;
+			tried.add(next.projectId);
+			// unusedSince: skip if the project was used after this ordering was taken.
+			const result = await this.isolated(next.projectId, () => this.cleanCache(next.projectId, 'capacity', {ifBusy: 'skip', unusedSince: next.lastUsed + 1}));
+			if (!result || result.status === 'partial') skipped = true;
+			if (result?.status === 'partial') {
+				total -= result.reclaimedBytes;
+				sizes.set(next.projectId, Math.max(0, sizes.get(next.projectId)! - result.reclaimedBytes));
+			}
+		}
+		return total <= max || !skipped;
+	}
+
+	private hasLeftoverTmp(projectId: string) {
+		try {
+			return fs.readdirSync(path.join(this.config.storage.projectsCacheDir, projectId, 'tmp')).length > 0;
+		} catch (err) {
+			// No tmp/ directory means nothing was left behind; anything else is treated as unsafe.
+			return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+		}
+	}
+
+	/**
+	 * Deletes one project's cache under its lock and records the outcome. With
+	 * `ifBusy: 'skip'` a busy project returns null instead of failing.
+	 */
+	private async cleanCache(projectId: string, reason: 'manual' | 'expired' | 'capacity' | 'upload_removed', {ifBusy, unusedSince}: {ifBusy: 'skip' | 'throw'; unusedSince?: number}): Promise<CleanupResult | null> {
+		const release = this.tryLock(projectId, reason === 'manual' ? 'cleanup_project' : 'expire_cache');
+		if (!release) {
+			if (ifBusy === 'skip') return null;
+			throw new ToolError('PROJECT_BUSY', 'The project has queued or running operations; nothing was deleted', this.busyDetails(projectId));
+		}
+		try {
+			const rec = this.registry.get(projectId);
+			// Re-checked under the lock: a request may have used the project since it was listed.
+			if (unusedSince !== undefined && rec?.lastUsedAt && Date.parse(rec.lastUsedAt) >= unusedSince) return null;
+			// Operations remove their tmp/<op-id> when they end, and recovery removes it once their
+			// processes are confirmed gone. A leftover entry while the project is idle can belong to
+			// an orphan that outlived the restart which lost track of it: never delete automatically.
+			if (reason !== 'manual' && this.hasLeftoverTmp(projectId)) {
+				process.stderr.write(`remotion-mcp: automatic cache cleanup skipped ${projectId}: leftover tmp/ entries may belong to a running process; use cleanup_project once it has exited\n`);
+				return null;
+			}
+			const result = await cleanProjectCache({
+				projectsCacheDir: this.config.storage.projectsCacheDir,
+				projectId,
+				displayPrefix: `${RUNTIME_DIR_NAME}/cache/projects/${projectId}`,
+			});
+			if (rec) {
+				this.registry.update(projectId, {
+					lastPrepared: result.status === 'nothing_to_clean' ? rec.lastPrepared : null,
+					lastCleanup: {status: result.status, at: now(), failures: result.failures, reason},
+				});
+			}
+			return result;
+		} finally {
+			release();
+		}
 	}
 
 	// ---------------------------------------------------------------- recovery (F18)
@@ -223,6 +499,7 @@ export class Service {
 					finishedAt: now(),
 					error: {code: 'INTERRUPTED', message: 'Service restarted before the job started; submit it again', details: {}},
 				});
+				this.touchProject(job);
 				continue;
 			}
 			let blocked = false;
@@ -247,6 +524,7 @@ export class Service {
 						details: {projectBusyUntilProcessExits: true},
 					},
 				});
+				this.touchProject(job);
 				continue;
 			}
 			const reconciled = job.publishing ? await this.reconcilePublish(job) : null;
@@ -274,6 +552,8 @@ export class Service {
 				});
 			}
 			await removeTreeQuiet(opTmpDir(this.config, job.projectId, job.jobId));
+			// The caller learns about the interruption only now; give it a full idle period to retry.
+			this.touchProject(job);
 		}
 
 		const ops = readJsonFile<OperationRecord[]>(this.operationsFile) ?? [];
@@ -283,13 +563,14 @@ export class Service {
 				this.recoveryIssues.push({
 					jobId: null,
 					projectId: op.projectId,
-					project: projectOf(op.projectId),
+					project: op.project ?? projectOf(op.projectId),
 					message: `A process of the interrupted ${op.operation} could not be confirmed stopped`,
 					pgid: op.process.pgid,
 				});
 				continue;
 			}
 			await removeTreeQuiet(opTmpDir(this.config, op.projectId, op.opId));
+			this.touchProject({project: op.project ?? projectOf(op.projectId), projectId: op.projectId});
 		}
 		this.persistOperations();
 		if (this.recoveryIssues.length) {
@@ -304,6 +585,7 @@ export class Service {
 			const gone = (await processGroupMembers(issue.pgid)).length === 0 || (await terminateGroup(issue.pgid));
 			if (gone) {
 				if (this.locks.get(issue.projectId)?.kind === 'recovery') this.locks.delete(issue.projectId);
+				this.touchProject({project: issue.project, projectId: issue.projectId});
 			} else {
 				remaining.push(issue);
 			}
@@ -358,21 +640,20 @@ export class Service {
 		if (this.shuttingDown) throw new ToolError('INTERRUPTED', 'Service is stopping; retry after it restarts');
 	}
 
-	private parseProject(project: unknown): ProjectRef {
-		if (typeof project === 'string' && project.startsWith('upload:')) return this.uploads.resolve(project);
+	/** `live` additionally requires an uploaded revision's files to exist (PROJECT_EXPIRED/NOT_FOUND otherwise). */
+	private parseProject(project: unknown, {live = false}: {live?: boolean} = {}): ProjectRef {
+		if (typeof project === 'string' && project.startsWith('upload:')) return live ? this.uploads.resolveLive(project) : this.uploads.resolve(project);
 		return parseProjectPath(project, {allowedRoots: this.config.allowedRoots, homeDir: this.config.homeDir});
 	}
 	async deleteUpload(project: string) {
 		const ref = this.uploads.resolve(project);
-		if (this.isProjectBusy(ref.projectId)) throw new ToolError('PROJECT_BUSY', 'Project has active operations', this.busyDetails(ref.projectId));
-		const opId = `op_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
-		this.locks.set(ref.projectId, {kind: 'operation', id: opId, operation: 'delete_upload'});
+		// release() also pumps: jobs submitted while the lock was held must not wait for an unrelated event.
+		const release = this.tryLock(ref.projectId, 'delete_upload');
+		if (!release) throw new ToolError('PROJECT_BUSY', 'Project has active operations', this.busyDetails(ref.projectId));
 		try {
 			return await this.uploads.remove(project);
 		} finally {
-			if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
-			// Jobs submitted while the lock was held must not wait for an unrelated event.
-			this.pump();
+			release();
 		}
 	}
 
@@ -578,7 +859,7 @@ export class Service {
 				artifacts: {location: 'artifacts/', authentication: 'none', ...this.config.artifacts},
 				uploadedProjects: {location: `${RUNTIME_DIR_NAME}/data/projects/`, ...this.config.uploads},
 				defaultDelivery: this.config.defaultDelivery,
-				cache: {location: `${RUNTIME_DIR_NAME}/cache/`, ...writable(storage.cacheDir)},
+				cache: {location: `${RUNTIME_DIR_NAME}/cache/`, ...this.config.cache, ...writable(storage.cacheDir)},
 				data: {location: `${RUNTIME_DIR_NAME}/data/`, ...writable(storage.dataDir)},
 				freeBytes,
 				warnings: this.storageWarnings(),
@@ -610,7 +891,9 @@ export class Service {
 		output?: unknown;
 	} & Record<string, unknown>) {
 		this.assertAcceptingWork();
-		const ref = this.parseProject(args.project);
+		const ref = this.parseProject(args.project, {live: true});
+		// Same tick as the live check: expiry re-checks lastUsedAt under its lock and backs off.
+		this.touchProject(ref);
 		const entry = parseRelativePath(args.entry, 'entry');
 		await assertProjectOnDisk(ref, this.config.homeDir);
 		await this.assertEntryOnDisk(ref, entry);
@@ -650,6 +933,7 @@ export class Service {
 			}
 		}
 		this.registry.register(ref.projectId, ref.project);
+		this.touchProject(ref);
 		const job = this.store.create({
 			jobId: newJobId(),
 			type,
@@ -715,7 +999,7 @@ export class Service {
 		let ref: ProjectRef;
 		try {
 			// Re-resolved at start: an uploaded revision's state may have vanished while queued.
-			ref = this.parseProject(job.project);
+			ref = this.parseProject(job.project, {live: true});
 		} catch (err) {
 			const payload = this.redactPayload(toErrorPayload(err), this.baseRedactor);
 			this.jobLog(job.jobId).append(`Error ${payload.code}: ${payload.message}`);
@@ -820,12 +1104,18 @@ export class Service {
 			)
 			.finally(() => {
 				releaseLock();
+				// Idle time starts when work ends, not when a long render was submitted.
+				this.touchProject(ref);
+				// Every job syncs sources into the cache and may grow it; checked on the next pass.
+				this.cacheCapacityPending = true;
 				this.running.delete(job.jobId);
 				this.lastPersist.delete(job.jobId);
 				this.timings.delete(job.jobId);
 				resolveDone();
 				pruneLogs(this.config.storage.logsDir, this.config.logs.maxJobLogs, new Set([...this.running.keys(), ...this.queue]));
 				this.pump();
+				// A finished prepare may have grown the cache past its limit.
+				if (job.type === 'prepare' && this.config.cache.maxBytes > 0) this.requestMaintenance();
 			});
 	}
 
@@ -1097,7 +1387,8 @@ export class Service {
 	/** Short synchronous operation holding the project lock (list_compositions). */
 	async listCompositions(args: {project: unknown; entry: unknown; inputProps?: unknown; gl?: unknown}): Promise<{project: string; projectVersion: string; compositions: CompositionInfo[]}> {
 		this.assertAcceptingWork();
-		const ref = this.parseProject(args.project);
+		const ref = this.parseProject(args.project, {live: true});
+		this.touchProject(ref);
 		const entry = parseRelativePath(args.entry, 'entry');
 		const inputProps = this.validateInputProps(args.inputProps);
 		const parsedGl = glSchema.optional().safeParse(args.gl);
@@ -1106,14 +1397,22 @@ export class Service {
 		await assertProjectOnDisk(ref, this.config.homeDir);
 		await this.assertEntryOnDisk(ref, entry);
 		this.registry.register(ref.projectId, ref.project);
+		this.touchProject(ref);
 		if (this.isProjectBusy(ref.projectId)) {
 			throw new ToolError('PROJECT_BUSY', 'The project has queued or running operations', this.busyDetails(ref.projectId));
 		}
 		const opId = `op_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
 		this.locks.set(ref.projectId, {kind: 'operation', id: opId, operation: 'list_compositions'});
-		const op: OperationRecord = {opId, projectId: ref.projectId, operation: 'list_compositions', process: null};
+		const op: OperationRecord = {opId, projectId: ref.projectId, project: ref.project, operation: 'list_compositions', process: null};
 		this.operations.set(opId, op);
-		this.persistOperations();
+		try {
+			this.persistOperations();
+		} catch (err) {
+			this.operations.delete(opId);
+			if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
+			this.pump();
+			throw err;
+		}
 
 		const timeoutMs = this.config.timeouts.compositionsMs;
 		const deadline = Date.now() + timeoutMs;
@@ -1185,11 +1484,17 @@ export class Service {
 			throw new ToolError(payload.code, ctx.redact(payload.message), JSON.parse(ctx.redact(JSON.stringify(payload.details))) as Record<string, unknown>);
 		} finally {
 			clearTimeout(timer);
-			await removeTreeQuiet(tmp);
-			this.operations.delete(opId);
-			this.persistOperations();
-			if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
-			this.pump();
+			try {
+				await removeTreeQuiet(tmp);
+				this.operations.delete(opId);
+				this.persistOperations();
+			} finally {
+				// A failed state write must not leave the project locked for every later job and cleanup.
+				this.touchProject(ref);
+				this.cacheCapacityPending = true;
+				if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
+				this.pump();
+			}
 		}
 	}
 
@@ -1199,25 +1504,7 @@ export class Service {
 		if (!rec) {
 			throw new ToolError('PROJECT_NOT_FOUND', 'This project was never used with this service; nothing is deleted', {project: ref.project});
 		}
-		if (this.isProjectBusy(ref.projectId)) {
-			throw new ToolError('PROJECT_BUSY', 'The project has queued or running operations; nothing was deleted', this.busyDetails(ref.projectId));
-		}
-		const opId = `op_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
-		this.locks.set(ref.projectId, {kind: 'operation', id: opId, operation: 'cleanup_project'});
-		try {
-			const result = await cleanProjectCache({
-				projectsCacheDir: this.config.storage.projectsCacheDir,
-				projectId: ref.projectId,
-				displayPrefix: `${RUNTIME_DIR_NAME}/cache/projects/${ref.projectId}`,
-			});
-			this.registry.update(ref.projectId, {
-				lastPrepared: result.status === 'nothing_to_clean' ? rec.lastPrepared : null,
-				lastCleanup: {status: result.status, at: now(), failures: result.failures},
-			});
-			return {project: ref.project, projectId: ref.projectId, ...result};
-		} finally {
-			if (this.locks.get(ref.projectId)?.id === opId) this.locks.delete(ref.projectId);
-			this.pump();
-		}
+		const result = (await this.cleanCache(ref.projectId, 'manual', {ifBusy: 'throw'}))!;
+		return {project: ref.project, projectId: ref.projectId, ...result};
 	}
 }

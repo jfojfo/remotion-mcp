@@ -94,7 +94,7 @@ export const createHttpServer = (service: Service, config: ResolvedConfig, acces
 				if (url.pathname === '/projects' && req.method === 'POST') {
 					if (req.headers['content-type']?.split(';')[0] !== 'application/gzip') { sendJson(res, 415, {error: 'Expected application/gzip'}); return done(415); }
 					if (Number(req.headers['content-length'] ?? 0) > config.snapshot.maxBytes) { sendJson(res, 413, {error: 'UPLOAD_TOO_LARGE'}); return done(413); }
-					const project = await service.uploads.receive(req, url.searchParams.get('name') ?? '');
+					const project = await service.receiveUpload(req, url.searchParams.get('name') ?? '');
 					sendJson(res, 201, project);
 					return done(201);
 				}

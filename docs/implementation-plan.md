@@ -85,6 +85,7 @@
 | [F25](../tests/features/F25-artifact-lifecycle.test.ts) | 托管产物生命周期 | 容量、过期、下载保护与崩溃恢复 | — | 实际文件系统与持久化记录 |
 | [F26](../tests/features/F26-public-download.test.ts) | 免认证工程上传与成品下载 | 公开 POST/GET/HEAD，上传客户端不读令牌；MCP 与源码删除仍认证 | — | 实际 HTTP 与文件系统 |
 | [F27](../tests/features/F27-guide.test.ts) | 自带使用说明 | 调用方只连 MCP 即可取得工程规则与流程，示例按文档路径实际渲染通过 | F24 | 真实 HTTP/MCP 与 Remotion |
+| [F28](../tests/features/F28-auto-cleanup.test.ts) | 自动清理 | 闲置上传版本与工程缓存自动删除，缓存容量按最久未用淘汰，保留时长 0 关闭；忙碌工程不清理 | — | 实际 HTTP 与文件系统 |
 
 ## 5. 验收判定
 

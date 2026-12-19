@@ -53,8 +53,11 @@ export const cleanProjectCache = async ({
 	};
 
 	// Invalidate workspaces first so an interrupted cleanup never leaves a "ready" install.
+	// Only through real directories: a symlinked workspaces/ or key must never lead outside.
+	const isRealDir = async (p: string) => (await fsp.lstat(p).catch(() => null))?.isDirectory() === true;
 	const workspacesDir = path.join(target, 'workspaces');
-	for (const key of fs.existsSync(workspacesDir) ? await fsp.readdir(workspacesDir) : []) {
+	for (const key of (await isRealDir(workspacesDir)) ? await fsp.readdir(workspacesDir) : []) {
+		if (!(await isRealDir(path.join(workspacesDir, key)))) continue;
 		const marker = path.join(workspacesDir, key, MARKER_FILE);
 		try {
 			const mst = await fsp.lstat(marker);

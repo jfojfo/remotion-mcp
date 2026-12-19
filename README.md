@@ -118,8 +118,9 @@ chmod 600 config.json
 | `port` | `9005` | 监听端口（0 = 随机，实际端口写入 `endpoint.json`） |
 | `allowedRoots` | `["~/work/project"]` | 兼容模式允许的共享工程根；只用上传模式时可设 `[]` |
 | `defaultDelivery` | `"download"` | 默认托管下载；`"shared"` 仅供旧流程迁移 |
-| `artifacts` | 168 小时、20 GiB、4 并发 | `retentionHours`、`maxBytes`、`maxConcurrentDownloads`；过期成品在启动、提交及每 5 分钟清理，下载中不删除 |
-| `uploads.maxStoredBytes` | 20 GiB | 已上传源码版本容量上限；需显式删除不用的版本 |
+| `artifacts` | 168 小时、20 GiB、4 并发 | `retentionHours`、`maxBytes`、`maxConcurrentDownloads`；过期成品在启动、提交及每 5 分钟清理，下载中不删除。`retentionHours: 0` 表示新成品不自动过期（入库时固定，已有成品仍按原到期时间） |
+| `uploads` | 20 GiB、168 小时 | `maxStoredBytes`：已上传源码版本容量上限（只计源码，不计版本小清单）；`retentionHours`：某个版本连续这么久未被使用（同内容重传、prepare、合成查询、渲染）就自动删除，`0` 关闭 |
+| `cache` | 72 小时、20 GiB | 工程缓存（工作副本、依赖）。`retentionHours`：工程连续这么久未使用就删除缓存；`maxBytes`：启动时、每次 prepare 后，以及其他任务和合成查询之后的下一轮检查总量，超出时从最久未用的工程开始删（软上限，单个工程超出不删）。任一项为 `0` 关闭该规则 |
 | `allowedOrigins` | `[]` | MCP/工程路由允许的浏览器 Origin；未允许的来源返回 403；不带 Origin 的请求允许；成品 GET/HEAD 不检查 Origin |
 | `tokenFile` | `token` | 令牌文件；`~/` 相对 Home，其他相对路径相对安装目录 |
 | `node` / `npm` | 服务自身的 Node 及其旁边的 npm | 渲染子进程使用的 Node/npm 绝对路径 |
@@ -268,7 +269,7 @@ node dist/client.js pull job_… --output=~/videos/demo/final.mp4 --overwrite
 
 客户端下载到同目录的隐藏 partial，支持断点续传，核对字节数和 SHA-256 后才提交本地目标；默认拒绝覆盖。下载失败可以重试，不需要重新渲染。相同输出名的不同任务有不同 URL，旧任务仍能下载其原始内容。不要把下载目标设回 virtiofs 后又要求另一端立即可见。
 
-修改源码后，用相同 --name 再上传；得到新 revision，旧版本不变，package.json/锁文件和服务端运行环境不变时可复用原工程依赖，不必反复 prepare。同一版本重复上传返回同一固定版本。上传源码不会自动过期；用下列命令删除不用的源码版本（忙碌时拒绝），不影响已有产物或历史任务：
+修改源码后，用相同 --name 再上传；得到新 revision，旧版本不变，package.json/锁文件和服务端运行环境不变时可复用原工程依赖，不必反复 prepare。同一版本重复上传返回同一固定版本。某个源码版本连续 `uploads.retentionHours`（默认 7 天）未使用会被自动删除，之后用该句柄调用 prepare、渲染或合成查询会返回错误码 `PROJECT_EXPIRED`，重新上传即可。也可用下列命令立即删除不用的源码版本（忙碌时拒绝），不影响已有产物或历史任务：
 
 ```bash
 node dist/client.js delete-project 'upload:demo-<hash>/<revision>'
@@ -285,7 +286,7 @@ node dist/client.js delete-project 'upload:demo-<hash>/<revision>'
 | GET /artifacts/<project-id>/<job-id>/<output> | 无需认证的流式下载；支持单段 Range、ETag/If-Range |
 | HEAD /artifacts/<project-id>/<job-id>/<output> | 无需认证；返回大小、类型、摘要 ETag，不返回文件内容 |
 
-产物保存期限默认 7 天，容量上限默认 20 GiB；上传源码另有 20 GiB 上限。容量不足明确失败，不会自动淘汰仍在保留期的成品；下载一次不会删除。过期返回 410、未知产物 404、暂不可用 503、并发繁忙 409、容量不足 507。下载链接不含令牌，也不会公开服务端绝对路径。
+产物保存期限默认 7 天，容量上限默认 20 GiB；上传源码另有 20 GiB 上限，闲置 7 天自动删除；工程缓存闲置 3 天或总量超过 20 GiB 时自动删除。容量不足明确失败，不会自动淘汰仍在保留期的成品；下载一次不会删除。过期返回 410、未知产物 404、暂不可用 503、并发繁忙 409、容量不足 507。下载链接不含令牌，也不会公开服务端绝对路径。
 
 兼容旧模式时，可继续传 `project:"~/work/project/demo"`。默认仍保存为 HTTP 下载产物；选择 `delivery:"shared"` 才写回工程 out/，此时才允许 overwrite:true。旧流程也可显式配置 `defaultDelivery:"shared"`；此配置下上传工程须在请求中指定 `delivery:"download"`。共享目录在跨主机文件系统（如 virtiofs）上可能读到旧内容，见 [已知限制](docs/implementation-plan.md#已知限制与未验证项)。
 
@@ -412,7 +413,7 @@ node scripts/seed-test-browser.mjs --zip /path/to/chrome-headless-shell-mac-arm6
 - 合成查询：Remotion CLI 没有机器可读的合成列表输出，因此 `list_compositions` 在工作副本中用**工程本地**的 `@remotion/renderer`（随 `@remotion/cli` 安装）执行 `getCompositions`；打包和渲染仍使用工程本地 CLI（`remotion bundle/still/render`）。
 - 浏览器检查：以 CDP 打开一个真实页面并执行脚本来确认浏览器可用（Chrome Headless Shell 不支持 `--dump-dom`）。
 - 媒体校验使用工作副本中 Remotion 自带的 `ffprobe`/`ffmpeg`，服务端无需另装。
-- 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清服务端缓存；上传源码通过 DELETE 删除，托管产物按保留期清理。
+- 限制：只支持 npm；输出格式为 PNG、H.264 MP4 和 ProRes MOV；新成品保存在服务端专用目录并经免认证 HTTP 下载，逻辑输出路径限于 out/；共享输出须显式 delivery:shared。cleanup_project 只清服务端缓存；上传源码通过 DELETE 删除。三类数据均有自动清理：托管产物按保留期，上传源码和工程缓存按闲置时间（缓存另有容量上限），忙碌工程不清理。
 
 ### 维护使用说明
 

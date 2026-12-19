@@ -36,6 +36,11 @@
     "maxConcurrentDownloads": 4
   },
   "uploads": {
-    "maxStoredBytes": 21474836480
+    "maxStoredBytes": 21474836480,
+    "retentionHours": 168
+  },
+  "cache": {
+    "retentionHours": 72,
+    "maxBytes": 21474836480
   }
 }

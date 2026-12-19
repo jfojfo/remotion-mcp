@@ -35,6 +35,7 @@ export const FEATURES = [
 	{id: 'F25', name: '托管产物生命周期', goal: '容量、过期、下载保护与崩溃恢复', env: '实际文件系统与持久化记录', requires: 'local', deps: []},
 	{id: 'F26', name: '免认证工程上传与成品下载', goal: '公开 POST/GET/HEAD，上传客户端不读令牌；MCP 与源码删除仍认证', env: '实际 HTTP 与文件系统', requires: 'local', deps: []},
 	{id: 'F27', name: '自带使用说明', goal: '调用方只连 MCP 即可取得工程规则与流程，示例按文档路径实际渲染通过', env: '真实 HTTP/MCP 与 Remotion', requires: 'local', deps: ['F24']},
+	{id: 'F28', name: '自动清理', goal: '闲置上传版本与工程缓存自动删除，缓存容量按最久未用淘汰，保留时长 0 关闭；忙碌工程不清理', env: '实际 HTTP 与文件系统', requires: 'local', deps: []},
 ];
 
 export const STATUSES = ['not_run', 'passed', 'failed', 'blocked'];
