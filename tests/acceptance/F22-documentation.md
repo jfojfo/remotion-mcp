@@ -47,4 +47,4 @@ A12 可用 `rg -n "/Users/[a-z]" README.md README.en.md docs/guide.md docs/*.jso
 - Linux 入口与网络路径：
 - 文档修订：
 
-本清单适用于 0.5.0。严格干净主机首装尚未执行，状态保持 not_run；其他未验证项见 [实现与验收](../../docs/implementation-plan.md#已知限制与未验证项)。
+本清单适用于 0.6.0。严格干净主机首装尚未执行，状态保持 not_run；其他未验证项见 [实现与验收](../../docs/implementation-plan.md#已知限制与未验证项)。
